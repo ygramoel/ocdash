@@ -12,6 +12,9 @@ cannot read another project's files or conversations.
 > Status: works on Linux; tested against Fence 0.1.67 and OpenCode 2.3.0.
 > Aimed at a single user on a personal Linux desktop, not a multi-tenant server.
 
+New to OpenCode, Fence, bubblewrap or local model providers? Start with the
+[introduction](docs/introduction.md).
+
 ## Why
 
 Handing an AI agent the ability to read and write your files raises two very
@@ -166,6 +169,13 @@ allowlist for your provider, GitHub and package registries.
 
 See [`examples/opencode.jsonc`](examples/opencode.jsonc). The important part is
 an OpenAI-compatible provider whose API key comes from an environment variable.
+
+### Per-project overrides
+
+A single project can add extra folders (for example, a data folder shared with a
+few projects) or extra web domains without touching the shared config, using
+project-local `fence.jsonc` and `opencode.jsonc` files. See
+[`docs/per-project-config.md`](docs/per-project-config.md).
 
 ### Keep the private data out of Git and file sync
 
