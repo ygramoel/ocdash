@@ -24,6 +24,11 @@ Servers started by the dashboard stop when the dashboard stops. Each server
 start gets a fresh random password that lives only in the dashboard's memory;
 use the dashboard's Open link to log in (a reloaded tab shows OpenCode's login
 screen, because the web UI does not keep credentials from the login link).
+
+Each project also has a Config dialog. It writes <project>/fence.json (which
+starts with "extends": "@base") to add extra read folders, write folders and web
+domains on top of the shared Fence policy, and can verify the result by running
+`fence config show` in the project directory.
 """
 
 import argparse
@@ -52,6 +57,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PRIVATE_NAME = ".opencode-local"
 PORT_FILE = "port"
 USERNAME = "opencode"
+POLICY_FILE = "fence.json"
+POLICY_JSONC = "fence.jsonc"
+POLICY_BASE = "@base"
+# A hostname, optionally with a leading wildcard label, or a plain label.
+DOMAIN_RE = re.compile(
+    r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
 DEFAULT_DASHBOARD_PORT = 8750
 PROJECT_PORT_RANGE = (10000, 32000)  # below Linux's ephemeral port range
 STARTUP_TIMEOUT = 30
@@ -219,6 +230,111 @@ def write_private_file(path, text):
 
 def project_id(path):
     return hashlib.sha256(path.encode()).hexdigest()[:12]
+
+
+def empty_policy():
+    return {"allowRead": [], "allowWrite": [], "allowedDomains": []}
+
+
+def _policy_string_list(value):
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _managed_policy(data):
+    """True if `data` is a project policy file written by this program. We only
+    rewrite files we recognise, so a hand-written fence.json is never lost."""
+    if not isinstance(data, dict) or data.get("extends") != POLICY_BASE:
+        return False
+    if set(data) - {"extends", "filesystem", "network"}:
+        return False
+    filesystem = data.get("filesystem", {})
+    if not isinstance(filesystem, dict) or set(filesystem) - {"allowRead", "allowWrite"}:
+        return False
+    network = data.get("network", {})
+    if not isinstance(network, dict) or set(network) - {"allowedDomains"}:
+        return False
+    return True
+
+
+def read_policy(project):
+    """Return (status, entries). Status is one of:
+      absent   - no project policy file
+      local    - our managed fence.json
+      shadowed - a fence.jsonc exists, which Fence prefers over fence.json
+      foreign  - a fence.json exists that we did not write, or cannot parse
+    """
+    entries = empty_policy()
+    if (project / POLICY_JSONC).exists():
+        return "shadowed", entries
+    path = project / POLICY_FILE
+    if not path.exists():
+        return "absent", entries
+    if path.is_symlink():
+        return "foreign", entries
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "foreign", entries
+    if not _managed_policy(data):
+        return "foreign", entries
+    filesystem = data.get("filesystem", {})
+    network = data.get("network", {})
+    entries["allowRead"] = _policy_string_list(filesystem.get("allowRead"))
+    entries["allowWrite"] = _policy_string_list(filesystem.get("allowWrite"))
+    entries["allowedDomains"] = _policy_string_list(network.get("allowedDomains"))
+    return "local", entries
+
+
+def write_policy(project, entries):
+    status, _ = read_policy(project)
+    if status == "shadowed":
+        raise UserError(
+            f"{POLICY_JSONC} exists in this project and takes precedence over "
+            f"{POLICY_FILE}; edit that file instead")
+    if status == "foreign":
+        raise UserError(
+            f"{POLICY_FILE} exists but was not written by this dashboard; edit it by hand")
+    path = project / POLICY_FILE
+    if path.is_symlink():
+        raise UserError(f"{path} must not be a symlink")
+    document = {"extends": POLICY_BASE}
+    filesystem = {}
+    if entries["allowRead"]:
+        filesystem["allowRead"] = entries["allowRead"]
+    if entries["allowWrite"]:
+        filesystem["allowWrite"] = entries["allowWrite"]
+    if filesystem:
+        document["filesystem"] = filesystem
+    if entries["allowedDomains"]:
+        document["network"] = {"allowedDomains": entries["allowedDomains"]}
+    write_private_file(path, json.dumps(document, indent=2) + "\n")
+
+
+def policy_folder(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise UserError("a folder path is required")
+    path = Path(raw.strip()).expanduser()
+    if not path.is_absolute():
+        raise UserError(f"the folder must be absolute (or start with ~): {raw}")
+    try:
+        path = path.resolve(strict=True)
+    except OSError as exc:
+        raise UserError(f"cannot use folder {raw}: {exc.strerror or exc}")
+    if not path.is_dir():
+        raise UserError(f"not a directory: {path}")
+    return str(path)
+
+
+def policy_domain(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise UserError("a domain is required")
+    value = raw.strip().lower()
+    if value == "*":
+        raise UserError(
+            "refusing the catch-all domain '*'; edit the file by hand if you want it")
+    if not DOMAIN_RE.match(value):
+        raise UserError(f"not a valid domain: {raw}")
+    return value
 
 
 # ----------------------------------------------------- configuration, store
@@ -507,8 +623,13 @@ class App:
     def state(self):
         with self.store.lock:
             projects = [dict(p) for p in self.store.projects]
+        infos = []
+        for project in projects:
+            info = self.manager.info(project)
+            info["policy"] = read_policy(Path(project["path"]))[0]
+            infos.append(info)
         return {
-            "projects": [self.manager.info(p) for p in projects],
+            "projects": infos,
             "roots": [str(r) for r in self.roots],
         }
 
@@ -622,6 +743,58 @@ class App:
         except OSError:
             return {"log": ""}
 
+    def policy(self, pid):
+        project = self.find(pid)
+        status, entries = read_policy(Path(project["path"]))
+        return {
+            "status": status,
+            "allow_read": entries["allowRead"],
+            "allow_write": entries["allowWrite"],
+            "allow_domains": entries["allowedDomains"],
+        }
+
+    def set_policy(self, pid, body):
+        project = self.find(pid)
+        entries = empty_policy()
+        for item in body.get("allow_read") or []:
+            value = policy_folder(item)
+            if value not in entries["allowRead"]:
+                entries["allowRead"].append(value)
+        for item in body.get("allow_write") or []:
+            value = policy_folder(item)
+            if value not in entries["allowWrite"]:
+                entries["allowWrite"].append(value)
+        for item in body.get("allow_domains") or []:
+            value = policy_domain(item)
+            if value not in entries["allowedDomains"]:
+                entries["allowedDomains"].append(value)
+        write_policy(Path(project["path"]), entries)
+        return self.policy(pid)
+
+    def resolved_policy(self, pid):
+        """Run `fence config show` in the project directory and return the
+        resolved policy. Runs outside the sandbox, so it sees the real config."""
+        project = self.find(pid)
+        if not shutil.which("fence"):
+            raise UserError("fence not found in PATH")
+        try:
+            proc = subprocess.run(["fence", "config", "show"], cwd=project["path"],
+                                  capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise UserError(f"could not run fence: {exc}")
+        result = {"chain": (proc.stderr or "").strip()}
+        if proc.returncode != 0:
+            result["error"] = (proc.stderr or "fence config show failed").strip()
+            return result
+        try:
+            data = json.loads(proc.stdout)
+        except ValueError:
+            result["error"] = "could not parse the output of 'fence config show'"
+            return result
+        result["filesystem"] = data.get("filesystem", {})
+        result["network"] = data.get("network", {})
+        return result
+
 
 # ------------------------------------------------------------ HTTP layer
 
@@ -634,7 +807,8 @@ SECURITY_HEADERS = {
 HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
-PROJECT_ACTION = re.compile(r"/api/projects/([0-9a-f]{12})/(login|log|start|stop|remove)")
+PROJECT_ACTION = re.compile(
+    r"/api/projects/([0-9a-f]{12})/(policy/resolved|policy|login|log|start|stop|remove)")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -734,20 +908,28 @@ class Handler(BaseHTTPRequestHandler):
         match = PROJECT_ACTION.fullmatch(path)
         if match:
             pid, action = match.groups()
-            if (action in ("login", "log")) == (method == "GET"):
-                project = app.find(pid)
-                if action == "login":
-                    return app.manager.access(project)
-                if action == "log":
-                    return app.log_tail(pid)
-                if action == "start":
-                    app.manager.start(project)
-                    return app.manager.info(project)
-                if action == "stop":
-                    app.manager.stop(project)
-                    return app.manager.info(project)
-                if action == "remove":
-                    return app.remove_project(pid, bool(body.get("delete_data")))
+            get_only = ("login", "log", "policy/resolved")
+            post_only = ("start", "stop", "remove")
+            if (action in get_only and method != "GET") or \
+                    (action in post_only and method != "POST"):
+                raise UserError("not found", 404)
+            if action == "policy":
+                return app.policy(pid) if method == "GET" else app.set_policy(pid, body)
+            if action == "policy/resolved":
+                return app.resolved_policy(pid)
+            project = app.find(pid)
+            if action == "login":
+                return app.manager.access(project)
+            if action == "log":
+                return app.log_tail(pid)
+            if action == "start":
+                app.manager.start(project)
+                return app.manager.info(project)
+            if action == "stop":
+                app.manager.stop(project)
+                return app.manager.info(project)
+            if action == "remove":
+                return app.remove_project(pid, bool(body.get("delete_data")))
         raise UserError("not found", 404)
 
 
@@ -792,6 +974,12 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
 .lbl{width:5.5rem;color:var(--muted);align-self:center}
 .err{color:var(--bad);min-height:1.2em;font-size:.9rem}
 pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--line);padding:.6rem;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
+.pol-group{margin:.8rem 0}
+.pol-head{font-weight:600;margin-bottom:.3rem}
+.pol-list{display:grid;gap:.25rem}
+.pol-item{display:flex;justify-content:space-between;align-items:center;gap:.5rem;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.25rem .5rem}
+.pol-item span{overflow-wrap:anywhere;font-size:.9rem;min-width:0}
+.pol-warn{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:.5rem .7rem;margin:.5rem 0;font-size:.9rem}
 </style>
 </head>
 <body>
@@ -836,6 +1024,47 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
   <div class="crumb" id="log-title"></div>
   <pre id="log-text"></pre>
   <div class="foot"><button id="log-close">Close</button></div>
+</dialog>
+
+<dialog id="policy">
+  <div class="crumb" id="pol-title"></div>
+  <p class="empty">Extra access for this project, on top of your shared Fence config. Changes take effect when the project's server is restarted: use Stop, then Open. The file fence.json holds personal paths, so add it to .gitignore if the project is shared.</p>
+  <div id="pol-warn" class="pol-warn" hidden></div>
+
+  <div class="pol-group">
+    <div class="pol-head">Read folders</div>
+    <div class="pol-list" id="pol-read"></div>
+    <div class="row">
+      <input type="text" id="pol-read-in" placeholder="/absolute/path or ~/path">
+      <button id="pol-read-add">Add</button>
+    </div>
+  </div>
+
+  <div class="pol-group">
+    <div class="pol-head">Write folders</div>
+    <div class="pol-list" id="pol-write"></div>
+    <div class="row">
+      <input type="text" id="pol-write-in" placeholder="/absolute/path or ~/path">
+      <button id="pol-write-add">Add</button>
+    </div>
+  </div>
+
+  <div class="pol-group">
+    <div class="pol-head">Web domains</div>
+    <div class="pol-list" id="pol-domains"></div>
+    <div class="row">
+      <input type="text" id="pol-domain-in" placeholder="example.com or *.example.com">
+      <button id="pol-domain-add">Add</button>
+    </div>
+  </div>
+
+  <div class="err" id="pol-err"></div>
+  <pre id="pol-resolved" hidden></pre>
+  <div class="foot">
+    <button id="pol-close">Close</button>
+    <button id="pol-verify">Verify</button>
+    <button id="pol-save" class="primary">Save</button>
+  </div>
 </dialog>
 </main>
 <script>
@@ -898,10 +1127,14 @@ function render(state) {
   list.replaceChildren();
   $("empty").hidden = state.projects.length > 0;
   for (const p of state.projects) {
-    const label = !p.exists ? "missing: directory not found"
+    const polNote = p.policy === "shadowed" ? " · config: fence.jsonc"
+      : p.policy === "foreign" ? " · config: unmanaged fence.json"
+      : p.policy === "local" ? " · custom config"
+      : "";
+    const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
-      : p.state;
+      : p.state) + polNote;
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
     list.append(el("li", {},
@@ -910,9 +1143,10 @@ function render(state) {
         el("div", { class: "path" }, p.path),
         el("div", { class: "state " + cls }, label)),
       el("div", { class: "actions" },
-        el("a", { class: "btn primary", href: "/open/" + p.id, target: "_blank", rel: "noopener" }, "Open"),
+        el("a", { class: "btn primary", href: "/open/" + p.id, target: "_blank", rel: "noopener", title: "Open the project in a new tab, starting its server if it is not running" }, "Open"),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
         el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
+        el("button", { onclick: () => showPolicy(p) }, "Config"),
         el("button", { onclick: () => showLog(p) }, "Log"),
         el("button", { onclick: () => askRemove(p) }, "Remove"))));
   }
@@ -999,6 +1233,91 @@ $("pk-use").onclick = async () => {
     $("picker").close();
     refresh();
   } catch (e) { $("pk-err").textContent = e.message; }
+};
+
+let polId = null;
+let polData = { allow_read: [], allow_write: [], allow_domains: [] };
+let polEditable = true;
+
+function polRender() {
+  for (const [boxId, key] of [["pol-read", "allow_read"], ["pol-write", "allow_write"], ["pol-domains", "allow_domains"]]) {
+    const box = $(boxId);
+    box.replaceChildren();
+    polData[key].forEach((value, index) => {
+      box.append(el("div", { class: "pol-item" },
+        el("span", {}, value),
+        el("button", { disabled: !polEditable, onclick: () => { polData[key].splice(index, 1); polRender(); } }, "Remove")));
+    });
+    if (!polData[key].length) box.append(el("div", { class: "empty" }, "none"));
+  }
+}
+
+function polAdd(inputId, key) {
+  const input = $(inputId);
+  const value = input.value.trim();
+  if (!value) return;
+  if (!polData[key].includes(value)) polData[key].push(value);
+  input.value = "";
+  polRender();
+}
+
+for (const [inputId, key] of [["pol-read-in", "allow_read"], ["pol-write-in", "allow_write"], ["pol-domain-in", "allow_domains"]]) {
+  $(inputId).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); polAdd(inputId, key); } });
+}
+$("pol-read-add").onclick = () => polAdd("pol-read-in", "allow_read");
+$("pol-write-add").onclick = () => polAdd("pol-write-in", "allow_write");
+$("pol-domain-add").onclick = () => polAdd("pol-domain-in", "allow_domains");
+$("pol-close").onclick = () => $("policy").close();
+
+async function showPolicy(p) {
+  try {
+    const d = await api("/api/projects/" + p.id + "/policy");
+    polId = p.id;
+    polData = { allow_read: d.allow_read || [], allow_write: d.allow_write || [], allow_domains: d.allow_domains || [] };
+    polEditable = d.status === "absent" || d.status === "local";
+    $("pol-title").textContent = p.name + " – project config";
+    const warn = $("pol-warn");
+    if (d.status === "shadowed") {
+      warn.hidden = false;
+      warn.textContent = "This project has a fence.jsonc, which Fence prefers over fence.json. Edit that file by hand; anything saved here would be ignored.";
+    } else if (d.status === "foreign") {
+      warn.hidden = false;
+      warn.textContent = "This project has a fence.json that this dashboard did not create. It is left untouched; edit it by hand.";
+    } else {
+      warn.hidden = true;
+    }
+    for (const id of ["pol-read-in", "pol-write-in", "pol-domain-in"]) $(id).value = "";
+    $("pol-err").textContent = "";
+    $("pol-resolved").hidden = true;
+    $("pol-save").disabled = !polEditable;
+    polRender();
+    $("policy").showModal();
+  } catch (e) { banner(e.message); }
+}
+
+$("pol-save").onclick = async () => {
+  $("pol-err").textContent = "";
+  try {
+    const d = await api("/api/projects/" + polId + "/policy", polData);
+    polData = { allow_read: d.allow_read, allow_write: d.allow_write, allow_domains: d.allow_domains };
+    polRender();
+    $("pol-err").textContent = "Saved. To apply: if the server is running, Stop it, then Open the project.";
+  } catch (e) { $("pol-err").textContent = e.message; }
+};
+
+$("pol-verify").onclick = async () => {
+  const box = $("pol-resolved");
+  box.hidden = false;
+  box.textContent = "Running fence config show…";
+  try {
+    const d = await api("/api/projects/" + polId + "/policy/resolved");
+    if (d.error) { box.textContent = d.error; return; }
+    const parts = [];
+    if (d.chain) parts.push(d.chain, "");
+    parts.push("filesystem: " + JSON.stringify(d.filesystem, null, 2));
+    parts.push("network: " + JSON.stringify(d.network, null, 2));
+    box.textContent = parts.join("\n");
+  } catch (e) { box.textContent = e.message; }
 };
 
 refresh();

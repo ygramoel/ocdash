@@ -13,19 +13,48 @@ files in the project directory, without editing the shared ones. ocdash runs
 Fence and OpenCode with the project as the working directory, so both look in the
 project first.
 
-## Fence: add folders and domains for one project
+## Doing it from ocdash
+
+You rarely need to edit anything by hand.
+
+- **Dashboard.** Every project has a **Config** button. It lists that project's
+  extra read folders, write folders and web domains and lets you add or remove
+  them. **Verify** runs `fence config show` for the project and shows the
+  resolved `filesystem` and `network`, so you can see exactly what Fence will
+  apply. Changes apply when the project's server restarts: **Stop**, then
+  **Open**.
+- **Command line.** `ocweb.py` takes repeatable flags:
+
+  ```sh
+  ocweb.py --allow-read ~/shared/reference-data \
+           --allow-write ~/shared/scratch \
+           --allow-domain docs.example.com ~/projects/myapp
+  ```
+
+  Later runs add to what is already there rather than replacing it.
+
+Both write the same file, `<project>/fence.json`, which begins with
+`"extends": "@base"` so your shared config is preserved. The tool only rewrites
+a file it created. If you prefer comments or full manual control, create a
+`fence.jsonc` instead: Fence prefers it, and then the tool leaves the project
+alone (the dashboard shows a warning when that happens). Neither the dashboard
+nor `ocweb.py` ever touches your shared `~/.config/fence/fence.jsonc`.
+
+## The `fence.json` file (manual editing)
+
+If you would rather edit by hand, the format is below.
 
 Fence reads the nearest `fence.jsonc`/`fence.json` in the current directory or a
 parent, and otherwise falls back to `~/.config/fence/fence.jsonc`. So a file
 named `fence.jsonc` in your project directory applies to that project.
 
 **Important:** a project config does *not* automatically merge with your shared
-one — the nearest file wins, and your shared settings would be ignored. To keep
-inheriting the shared config, start the project file with `extends: "@base"`.
-`@base` means "my normal user config". If you have no user config, `@base` uses
-Fence's built-in defaults.
+one — the nearest file wins, and your shared settings would be ignored. That is
+why the file the tool writes (and the example here) starts with
+`extends: "@base"`, which means "my normal user config". If you have no user
+config, `@base` uses Fence's built-in defaults.
 
-Create `<project>/fence.jsonc`:
+Create `<project>/fence.jsonc` (or `fence.json`, as the tool writes):
 
 ```jsonc
 {
@@ -66,8 +95,8 @@ Notes:
 
 ### Verify it
 
-Always confirm the merged result before trusting a new rule. From a normal
-terminal on the host — not from inside the agent:
+The dashboard's **Verify** button runs this for you. Otherwise, confirm the
+merged result from a normal terminal on the host — not from inside the agent:
 
 ```sh
 cd /path/to/project
@@ -119,6 +148,7 @@ paths.)
 ## Keeping project configs out of version control
 
 Project config files often contain personal paths such as `~/shared/...`, which
-other people do not need. If the project is shared, add `fence.jsonc` and
-`opencode.jsonc` to its `.gitignore`, or keep the personal parts in your shared
-config and let the project file hold only what is genuinely project-specific.
+other people do not need. If the project is shared, add `fence.json`,
+`fence.jsonc` and `opencode.jsonc` to its `.gitignore` (ocdash does not add them
+for you), or keep the personal parts in your shared config and let the project
+file hold only what is genuinely project-specific.

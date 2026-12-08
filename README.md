@@ -117,6 +117,10 @@ chmod +x ocdash.py ocweb.py
 install -m755 ocdash.py ocweb.py ~/.local/bin/   # or any directory on PATH
 ```
 
+To update later, reinstall the same way (or, instead of copying, symlink
+`ocdash.py` and `ocweb.py` from this directory into your `PATH`), then restart
+the dashboard. See [Troubleshooting](#troubleshooting).
+
 ## Quick start
 
 1. Write a Fence policy at `~/.config/fence/fence.jsonc` (see
@@ -173,9 +177,10 @@ an OpenAI-compatible provider whose API key comes from an environment variable.
 ### Per-project overrides
 
 A single project can add extra folders (for example, a data folder shared with a
-few projects) or extra web domains without touching the shared config, using
-project-local `fence.jsonc` and `opencode.jsonc` files. See
-[`docs/per-project-config.md`](docs/per-project-config.md).
+few projects) or extra web domains without touching the shared config. From the
+dashboard, use the **Config** button (and **Verify** to see the resolved policy);
+from the command line, use `ocweb.py --allow-read`, `--allow-write` and
+`--allow-domain`. See [`docs/per-project-config.md`](docs/per-project-config.md).
 
 ### Keep the private data out of Git and file sync
 
@@ -220,6 +225,7 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
 ~/.config/ocweb/secret          dashboard access token (mode 600)
 ~/.local/state/ocweb/logs/      one log per project server
 <project>/.opencode-local/      per-project data (git-ignored)
+<project>/fence.json        per-project extra access, when configured
 ```
 
 ## Troubleshooting
@@ -230,6 +236,12 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
   reload. Go back to the dashboard and click **Open** for a fresh link.
 - **Start fails** — open **Log** in the dashboard; a Fence policy error appears there.
 - **Dashboard port busy** — change `port` in `config.json` and restart.
+- **Changed the code, but nothing changed in the browser** — the dashboard serves
+  the HTML compiled into the running Python process, so editing `ocdash.py` has
+  no effect until the dashboard itself is restarted, and reloading the page will
+  not help. If you run an installed copy (for example in `~/bin` or
+  `~/.local/bin`), reinstall it after every change; otherwise the copy on your
+  `PATH` stays stale. Changes to `ocweb.py` take effect the next time you run it.
 
 ## Status and roadmap
 

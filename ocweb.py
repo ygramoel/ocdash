@@ -4,6 +4,10 @@
 First use: ocweb.py --init [PROJECT]
 Later:     ocweb.py [PROJECT]
 
+Per-project access, written to <project>/fence.json (on top of the shared
+Fence config):
+    ocweb.py --init --allow-read ~/shared --allow-domain docs.example.com [PROJECT]
+
 The launcher uses Fence's own configuration discovery. It never launches
 OpenCode directly, and never connects to an existing server.
 
@@ -13,8 +17,10 @@ a startup auth_token URL, so no login step is needed.
 
 import argparse
 import base64
+import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import signal
@@ -30,6 +36,12 @@ import webbrowser
 PRIVATE_NAME = ".opencode-local"
 PORT_FILE = "port"
 USERNAME = "opencode"
+POLICY_FILE = "fence.json"
+POLICY_JSONC = "fence.jsonc"
+POLICY_BASE = "@base"
+# A hostname, optionally with a leading wildcard label, or a plain label.
+DOMAIN_RE = re.compile(
+    r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
 
 
 def free_port():
@@ -98,6 +110,143 @@ def register_project(port, password):
         return False
 
 
+class PolicyError(Exception):
+    """A per-project policy problem whose message is safe to show to the user."""
+
+
+def _empty_policy():
+    return {"allowRead": [], "allowWrite": [], "allowedDomains": []}
+
+
+def _string_list(value):
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _managed_policy(data):
+    """True if `data` is a project policy file written by this tool. We only
+    rewrite files we recognise, so a hand-written fence.json is never lost."""
+    if not isinstance(data, dict) or data.get("extends") != POLICY_BASE:
+        return False
+    if set(data) - {"extends", "filesystem", "network"}:
+        return False
+    filesystem = data.get("filesystem", {})
+    if not isinstance(filesystem, dict) or set(filesystem) - {"allowRead", "allowWrite"}:
+        return False
+    network = data.get("network", {})
+    if not isinstance(network, dict) or set(network) - {"allowedDomains"}:
+        return False
+    return True
+
+
+def read_policy(project):
+    """Return (status, entries). Status is one of:
+      absent   - no project policy file
+      local    - our managed fence.json
+      shadowed - a fence.jsonc exists, which Fence prefers over fence.json
+      foreign  - a fence.json exists that we did not write, or cannot parse
+    """
+    entries = _empty_policy()
+    if (project / POLICY_JSONC).exists():
+        return "shadowed", entries
+    path = project / POLICY_FILE
+    if not path.exists():
+        return "absent", entries
+    if path.is_symlink():
+        return "foreign", entries
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "foreign", entries
+    if not _managed_policy(data):
+        return "foreign", entries
+    filesystem = data.get("filesystem", {})
+    network = data.get("network", {})
+    entries["allowRead"] = _string_list(filesystem.get("allowRead"))
+    entries["allowWrite"] = _string_list(filesystem.get("allowWrite"))
+    entries["allowedDomains"] = _string_list(network.get("allowedDomains"))
+    return "local", entries
+
+
+def write_policy(project, entries):
+    status, _ = read_policy(project)
+    if status == "shadowed":
+        raise PolicyError(
+            f"{POLICY_JSONC} exists in this project and takes precedence over "
+            f"{POLICY_FILE}; edit that file instead")
+    if status == "foreign":
+        raise PolicyError(
+            f"{POLICY_FILE} exists but was not written by this tool; edit it by hand")
+    path = project / POLICY_FILE
+    if path.is_symlink():
+        raise PolicyError(f"{path} must not be a symlink")
+    document = {"extends": POLICY_BASE}
+    filesystem = {}
+    if entries["allowRead"]:
+        filesystem["allowRead"] = entries["allowRead"]
+    if entries["allowWrite"]:
+        filesystem["allowWrite"] = entries["allowWrite"]
+    if filesystem:
+        document["filesystem"] = filesystem
+    if entries["allowedDomains"]:
+        document["network"] = {"allowedDomains": entries["allowedDomains"]}
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as handle:
+        handle.write(json.dumps(document, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def policy_folder(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise PolicyError("a folder path is required")
+    path = Path(raw.strip()).expanduser()
+    if not path.is_absolute():
+        raise PolicyError(f"the folder must be absolute (or start with ~): {raw}")
+    try:
+        path = path.resolve(strict=True)
+    except OSError as exc:
+        raise PolicyError(f"cannot use folder {raw}: {exc.strerror or exc}")
+    if not path.is_dir():
+        raise PolicyError(f"not a directory: {path}")
+    return str(path)
+
+
+def policy_domain(raw):
+    if not isinstance(raw, str) or not raw.strip():
+        raise PolicyError("a domain is required")
+    value = raw.strip().lower()
+    if value == "*":
+        raise PolicyError(
+            "refusing the catch-all domain '*'; edit the file by hand if you want it")
+    if not DOMAIN_RE.match(value):
+        raise PolicyError(f"not a valid domain: {raw}")
+    return value
+
+
+def _extend(entries, key, values):
+    for value in values:
+        if value not in entries[key]:
+            entries[key].append(value)
+
+
+def update_policy(project, allow_read, allow_write, allow_domains):
+    """Add entries to the project's managed policy file, keeping what is there.
+    Returns the entries afterwards."""
+    status, entries = read_policy(project)
+    if status == "shadowed":
+        raise PolicyError(
+            f"{POLICY_JSONC} exists in this project and takes precedence over "
+            f"{POLICY_FILE}; edit that file instead")
+    if status == "foreign":
+        raise PolicyError(
+            f"{POLICY_FILE} exists but was not written by this tool; edit it by hand")
+    _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
+    _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
+    _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
+    write_policy(project, entries)
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", nargs="?", type=Path, default=Path.cwd())
@@ -108,6 +257,13 @@ def main():
                              "saved port, chosen at first start)")
     parser.add_argument("--no-browser", action="store_true",
                         help="do not open a browser; print the login URL instead")
+    parser.add_argument("-r", "--allow-read", action="append", metavar="PATH",
+                        help="let this project read PATH (repeatable); written to "
+                             "the project's fence.json")
+    parser.add_argument("-w", "--allow-write", action="append", metavar="PATH",
+                        help="let this project write to PATH (repeatable)")
+    parser.add_argument("-d", "--allow-domain", action="append", metavar="DOMAIN",
+                        help="let this project reach DOMAIN (repeatable)")
     args = parser.parse_args()
 
     try:
@@ -176,6 +332,17 @@ def main():
         if port_path.is_symlink():
             parser.error(f"port file must not be a symlink: {port_path}")
         port_path.write_text(f"{port}\n")
+
+    if args.allow_read or args.allow_write or args.allow_domain:
+        try:
+            entries = update_policy(project, args.allow_read, args.allow_write,
+                                    args.allow_domain)
+        except PolicyError as exc:
+            parser.error(str(exc))
+        print(f"Updated {project / POLICY_FILE}: "
+              f"{len(entries['allowRead'])} read folder(s), "
+              f"{len(entries['allowWrite'])} write folder(s), "
+              f"{len(entries['allowedDomains'])} domain(s)", flush=True)
 
     # Fresh credentials for every run. 24 random bytes as hex (48 chars) keeps
     # "opencode:<password>" a multiple of 3 bytes, so the base64 token has no

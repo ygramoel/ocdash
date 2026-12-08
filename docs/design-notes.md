@@ -92,6 +92,28 @@ Fence denies the shared `~/.npm`, so installing OpenCode's plugins fails unless
 npm's cache and logs are redirected. ocdash sets `npm_config_cache` and
 `npm_config_logs_dir` (upper- and lower-case) into `.opencode-local/`.
 
+### Per-project policy (the Config dialog)
+
+A project sometimes needs access to a folder shared with a few other projects,
+or to an extra web domain. The natural home for that is a project-local Fence
+config, since Fence reads the nearest `fence.jsonc`/`fence.json` from the working
+directory. Two things get in the way:
+
+- A project config does not merge with the shared one; the nearest file wins, so
+  it must start with `"extends": "@base"` to inherit the user's normal policy.
+- Fence configs are JSONC (comments allowed), and Python's standard library has
+  no JSONC parser, so rewriting a hand-written config is fragile.
+
+ocdash therefore manages a strict-JSON `<project>/fence.json` (Fence accepts
+`.json` too) that it can parse and rewrite safely. It only rewrites a file it
+recognises as its own, and it steps aside if a `fence.jsonc` exists, because
+Fence prefers `.jsonc`. The dashboard's **Config** dialog and `ocweb.py`'s
+`--allow-read` / `--allow-write` / `--allow-domain` flags write this file;
+**Verify** runs `fence config show` for the project and shows the resolved
+`filesystem` and `network`. Folder paths are resolved and must exist, the
+catch-all domain `*` is refused, and the file is created mode 600. Since it holds
+personal paths, it should be git-ignored in a shared project.
+
 ## Part 2 — OpenCode integration (v2.3.0)
 
 ### Launch model
