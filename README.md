@@ -1,0 +1,247 @@
+# ocdash
+
+**Run AI coding agents on your own machine — one sandboxed server per project, with local-only data and no shared history between projects.**
+
+ocdash is a small, standard-library-only Python tool that starts
+[OpenCode](https://opencode.ai) inside a [Fence](https://github.com/fencesandbox/fence)
+sandbox, one server per project, and gives you a local browser dashboard to
+add, open, stop and remove projects. Each project keeps its own OpenCode data,
+settings, caches and sessions inside the project folder, so one project's agent
+cannot read another project's files or conversations.
+
+> Status: works on Linux; tested against Fence 0.1.67 and OpenCode 2.3.0.
+> Aimed at a single user on a personal Linux desktop, not a multi-tenant server.
+
+## Why
+
+Handing an AI agent the ability to read and write your files raises two very
+different questions:
+
+1. **What can it reach?** An agent should be able to work on *this* project and
+   nothing else — not your other projects, not your home directory.
+2. **Where does the data go?** Conversation history, file snapshots and model
+   requests should stay on your machine, apart from the requests you deliberately
+   send to your model provider.
+
+Most agent tooling answers neither question clearly: a permissive permission
+system is not an OS-level sandbox, and a shared session database means one
+project's transcripts are one query away from another project's agent. ocdash
+takes the stricter path:
+
+- The **whole agent process** (not just its shell) runs inside Fence, a
+  bubblewrap-based sandbox. Filesystem, command and network policy are enforced
+  at the OS level, and it **fails closed**: if the sandbox cannot start,
+  OpenCode does not start.
+- Each project gets its **own OpenCode data, state, cache and npm cache**, kept
+  in `<project>/.opencode-local/`, so nothing is shared between projects.
+- The launcher talks to **any OpenAI-compatible provider**; the author uses
+  [Melious](https://melious.ai), which offers European-hosted inference, but no
+  provider is special-cased.
+- You use OpenCode's **browser interface**, not the TUI.
+
+See [Security model](#security-model-and-what-it-does-not-protect) for an honest
+account of what this does and does not protect.
+
+## Architecture
+
+```
+                    your browser
+          ┌──────────────────────────────┐
+          │  http://127.0.0.1:8750       │   ocdash dashboard
+          └───────────────┬──────────────┘
+                          │  add / open / stop / remove
+                          │  (one server per project)
+          ┌───────────────▼───────────────────────────────────────┐
+          │  bwrap --dev-bind / / --tmpfs /tmp                    │
+          │    fence -p <port> --                                 │
+          │      opencode serve --hostname 127.0.0.1 --port <port>│
+          └───────────────┬───────────────────────────────────────┘
+                          │  project-local storage
+          ┌───────────────▼───────────────┐
+          │  <project>/.opencode-local/   │  data, state, cache, npm-cache
+          └───────────────────────────────┘
+                          ▲
+          filesystem / command / network policy
+          ~/.config/fence/fence.jsonc
+```
+
+## Components
+
+| File | What it does |
+|------|--------------|
+| `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, opens the browser already logged in, and shows logs and per-run credentials. |
+| `ocweb.py` | Single-project launcher, for use from the command line. Shares the same sandbox launch and storage layout as the dashboard. |
+
+Both require only the Python standard library — no database, no background
+service.
+
+## How it works
+
+- **One sandboxed server per project.** For a project, ocdash runs:
+  ```
+  bwrap --dev-bind / / --tmpfs /tmp \
+    fence -p PORT -- opencode serve --hostname 127.0.0.1 --port PORT
+  ```
+  Fence discovers its own policy using the project as the working directory.
+- **Project-local storage.** `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`
+  and npm's cache/log paths all point inside `<project>/.opencode-local/`, so
+  session databases, snapshots and caches never leave the project.
+- **Automatic login.** Each start gets a fresh random password, passed to the
+  server as `OPENCODE_PASSWORD`. The browser is opened with `?auth_token=…`, so
+  there is no login screen and no copy-paste. The password is never written to
+  disk.
+- **Stable port per project.** The chosen port is saved in
+  `.opencode-local/port`, so each project keeps its own browser origin (and thus
+  its own remembered project/session state).
+- **Fail closed.** OpenCode is only ever started through Fence. A missing or
+  broken policy makes the start fail; there is no unsandboxed fallback.
+
+## Requirements
+
+- Linux with user namespaces enabled
+- [`bwrap`](https://github.com/containers/bubblewrap) and `socat`
+- [`fence`](https://github.com/fencesandbox/fence) (tested with 0.1.67)
+- [`opencode`](https://opencode.ai) 2.x
+- Python 3.8+ (standard library only)
+- A Fence policy that denies by default, and an OpenCode config with a provider
+
+## Install
+
+```sh
+git clone https://github.com/<you>/ocdash.git
+cd ocdash
+chmod +x ocdash.py ocweb.py
+install -m755 ocdash.py ocweb.py ~/.local/bin/   # or any directory on PATH
+```
+
+## Quick start
+
+1. Write a Fence policy at `~/.config/fence/fence.jsonc` (see
+   [`examples/fence.jsonc`](examples/fence.jsonc)).
+2. Put your provider key in the environment, e.g.
+   `export MELIOUS_API_KEY=…` in your shell profile.
+3. Configure a provider in `~/.config/opencode/opencode.jsonc` (see
+   [`examples/opencode.jsonc`](examples/opencode.jsonc)).
+4. Start the dashboard:
+
+   ```sh
+   ocdash.py
+   ```
+
+   It opens `http://127.0.0.1:8750/` and creates
+   `~/.config/ocweb/config.json` on first run.
+5. Click **Add project…**, pick a folder under an allowed root, then **Open**.
+   The first Open starts the project's sandboxed server and opens it in a new tab.
+
+For a single project from the shell:
+
+```sh
+cd ~/projects/myproject
+ocweb.py --init     # first time only
+ocweb.py            # later
+```
+
+## Configuration
+
+### `~/.config/ocweb/config.json`
+
+```json
+{
+  "port": 8750,
+  "roots": ["~/work", "~/projects"]
+}
+```
+
+`roots` limits which folders the dashboard may browse and add. Only
+non-hidden subfolders below a root are allowed. If `~/work` does not exist on
+first run, the default root is your home directory.
+
+### `~/.config/fence/fence.jsonc`
+
+Start from [`examples/fence.jsonc`](examples/fence.jsonc). It denies reads by
+default, allows writes only to the project (`.`), and returns a network
+allowlist for your provider, GitHub and package registries.
+
+### `~/.config/opencode/opencode.jsonc`
+
+See [`examples/opencode.jsonc`](examples/opencode.jsonc). The important part is
+an OpenAI-compatible provider whose API key comes from an environment variable.
+
+### Keep the private data out of Git and file sync
+
+`.opencode-local/` holds databases and caches that must not be committed or
+synced. ocdash writes a `.gitignore` containing `*` inside it automatically, but
+also add `.opencode-local/` to your project's `.gitignore` (and, for Seafile
+users, `*/.opencode-local/` to `seafile-ignore.txt`).
+
+## Security model, and what it does *not* protect
+
+**Protected:**
+
+- The agent and every command it runs execute inside Fence's filesystem,
+  process and network namespaces. Other projects, your home directory and other
+  processes are out of reach.
+- Each project has its own database, so transcripts and snapshots are not shared.
+- Servers bind to `127.0.0.1` only, with per-run random credentials.
+
+**Accepted limitations — read this before trusting it with secrets:**
+
+- The agent inherits the server's environment, so it can read its own
+  `OPENCODE_PASSWORD` and your provider API key (e.g. `MELIOUS_API_KEY`). Hiding
+  the key would require a separate credential proxy.
+- The agent can read and modify *its own* project's OpenCode database and
+  session history.
+- Fence's own documentation describes it as defense-in-depth, not a guarantee
+  against a determined sandbox escape.
+- The dashboard runs *outside* the sandbox (it starts processes). It is
+  loopback-only, token-protected, checks the `Host` header, and restricts
+  browsing to `roots`.
+
+**Fence `-p` note.** In Fence 0.1.67, exposing a port with `-p` mounts the
+host's real `/tmp` into the sandbox, which can expose Unix sockets (for example
+X11). ocdash works around this by wrapping Fence in `bwrap --tmpfs /tmp`, giving
+Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
+
+## Files ocdash creates
+
+```
+~/.config/ocweb/config.json     dashboard port and allowed roots (mode 600)
+~/.config/ocweb/projects.json   the project list (mode 600)
+~/.config/ocweb/secret          dashboard access token (mode 600)
+~/.local/state/ocweb/logs/      one log per project server
+<project>/.opencode-local/      per-project data (git-ignored)
+```
+
+## Troubleshooting
+
+- **"port … already in use"** — a previous server did not stop cleanly. Stop it
+  from the dashboard, or delete `<project>/.opencode-local/port` to pick a new one.
+- **Blank or stale OpenCode tab** — the web UI does not keep credentials across a
+  reload. Go back to the dashboard and click **Open** for a fresh link.
+- **Start fails** — open **Log** in the dashboard; a Fence policy error appears there.
+- **Dashboard port busy** — change `port` in `config.json` and restart.
+
+## Status and roadmap
+
+Working: multi-project dashboard, per-project sandboxed servers, local storage,
+automatic login, stable ports, clean shutdown.
+
+Open (see the issue tracker): a single-project view that hides OpenCode's
+project selector; hiding the provider key from the agent; optional systemd
+autostart; running the dashboard as a local reverse proxy for stable URLs.
+
+## Design and development notes
+
+The reasoning behind the sandbox and the OpenCode integration, including known
+limitations and open items, is in
+[`docs/design-notes.md`](docs/design-notes.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+## Acknowledgements
+
+Built on [Fence](https://github.com/fencesandbox/fence) /
+[bubblewrap](https://github.com/containers/bubblewrap) and
+[OpenCode](https://opencode.ai).

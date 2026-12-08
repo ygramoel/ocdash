@@ -1,0 +1,51 @@
+// Example OpenCode configuration for use with ocdash.
+//
+// Verify the keys against your OpenCode version: the schema evolves between
+// releases. The provider below is OpenAI-compatible and reads its key from an
+// environment variable, so no secret is stored in this file.
+{
+  "$schema": "https://opencode.ai/config.json",
+
+  // Default permissions, applied after built-in defaults and before
+  // agent-specific permissions.
+  "permissions": [
+    { "action": "external_directory", "resource": "*", "effect": "deny" },
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "edit", "resource": "*", "effect": "ask" },
+
+    // Prompt before fetching any URL not listed below.
+    { "action": "webfetch", "resource": "*", "effect": "ask" },
+    // URLs you have reviewed can be allowed.
+    { "action": "webfetch", "resource": "https://<docs-site>/*", "effect": "allow" },
+
+    // Websearch sends the query text to a third-party provider, so it is
+    // denied by default here. If you enable it, always use effect: "ask".
+    { "action": "websearch", "resource": "*", "effect": "deny" }
+  ],
+
+  // Default model for new sessions.
+  "model": "melious/deepseek-v4.1-flash",
+
+  "agents": {
+    // Cheaper model for session titles.
+    "title": { "model": "melious/glm5.3" }
+  },
+
+  // Providers listed in the model picker.
+  "providers": {
+    "melious": {
+      "name": "Melious",
+      "env": ["MELIOUS_API_KEY"],
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "https://api.melious.ai/v1"
+      }
+    }
+  },
+
+  // npm plugins installed and loaded at startup.
+  // @fencesandbox/opencode-fence adds command-policy checks for the bash tool:
+  // it asks Fence for a verdict, denies disallowed commands, and can wrap the
+  // rest so they run inside the sandbox even when OpenCode itself is not.
+  "plugin": ["@fencesandbox/opencode-fence"]
+}

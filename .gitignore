@@ -1,0 +1,13 @@
+# Private working notes and drafts. Local only; never published.
+/.private/
+
+# Per-project OpenCode data (databases, caches, snapshots) — never commit it.
+.opencode-local/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Local copies of config files. The published examples are in examples/.
+/fence.jsonc
+/opencode.jsonc

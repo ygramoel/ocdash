@@ -1,0 +1,196 @@
+# Design and development notes
+
+These notes explain why ocdash works the way it does, and record the findings
+from building and testing it on a personal Linux desktop (Fence 0.1.67,
+OpenCode 2.3.0, bubblewrap 0.6.1). They are deliberately generic: no personal
+paths, hostnames or configuration are included.
+
+## Goals
+
+1. Let an AI coding agent work on one project, with everything it can reach
+   confined by an OS-level sandbox.
+2. Keep each project's conversation history, snapshots and caches separate, so
+   one project's agent cannot read another project's data.
+3. Use OpenCode's browser interface, with automatic login and a stable
+   per-project address.
+
+## Part 1 — Sandbox and storage
+
+### Fence `-p` exposes the host `/tmp`
+
+Fence is a bubblewrap-based sandbox driven by a policy file. Without a port
+exposure it gives the sandbox a private `/tmp`, but with `-p PORT` it mounts the
+host's real `/tmp` over the private one, read-write, so its port bridge can see
+a socket there.
+
+Consequences:
+
+- Files in the host `/tmp` become readable and writable from inside the sandbox.
+- Pathname Unix sockets in `/tmp` stay reachable despite the separate network
+  namespace. On a default GNOME session, `/tmp/.X11-unix/X0` was reachable and
+  the X server accepted a cookie-less connection, which is a sandbox escape
+  (screen capture, key logging, key injection into other windows).
+- `filesystem.denyRead` entries *under* `/tmp` are ignored in this mode, because
+  the host `/tmp` is mounted after the deny mask.
+
+The bridge needs the host to see the socket the sandbox creates in `/tmp`; Fence
+shares the whole directory rather than only that socket.
+
+### Workaround: an outer `bwrap --tmpfs /tmp`
+
+ocdash wraps Fence in an outer bubblewrap that puts an empty private tmpfs on
+`/tmp`. Fence then binds that empty directory instead of the host's. It does not
+depend on Fence's internal handling of `TMPDIR`, needs no cleanup, and costs one
+flag. Do not remove it.
+
+(`TMPDIR` was tried first. Fence places its bridge sockets under `$TMPDIR`, but
+its Landlock layer only allows writes to `/tmp` and the policy's `allowWrite`
+paths, so pointing `TMPDIR` outside the project broke OpenCode's writes. The
+outer `bwrap --tmpfs /tmp` fixes the problem at the layer that actually mounts
+`/tmp`.)
+
+### X11
+
+A secondary mitigation is to tighten the X server, for example
+`xhost -SI:localuser:$USER`, so it refuses cookie-less connections. Desktop
+sessions often re-add that rule at login, so it may need an autostart entry.
+With the outer `bwrap` workaround the X socket is not visible to the sandbox
+anyway; the `xhost` rule is defense in depth.
+
+### Fence plugin
+
+`@fencesandbox/opencode-fence` hooks `tool.execute.before` for OpenCode's bash
+tool and asks Fence (via `fence --opencode-pre-tool-use`, which needs Fence
+≥ 0.1.52) for a verdict: `deny` throws so the command never runs, `wrap`
+rewrites it to run inside Fence (skipped when `FENCE_SANDBOX=1`, i.e. when the
+whole app is already wrapped), and `allow` leaves it unchanged. It matters when
+OpenCode is *not* wrapped in Fence, and improves error messages even when it is.
+Installing it needs the project-local npm cache (below).
+
+### Per-project OpenCode storage
+
+Set `XDG_DATA_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` into
+`<project>/.opencode-local/{data,state,cache}`. OpenCode then creates an
+independent SQLite database per project (verified on 2.3.0). Together with Fence
+denying other projects, one project's agent cannot read another project's
+sessions. This also removes the shared session database that a browser would
+otherwise use to show other projects' history.
+
+### Snapshots capture the work tree
+
+OpenCode's undo/revert feature keeps a separate Git object database under
+`data/opencode/snapshot`. It captures tracked files plus untracked files that are
+not ignored. If `.opencode-local/` is not ignored, that store captures *itself*,
+which grows on every step; one run reached roughly 700,000 objects and 16 GB in
+a few hours. Fix: a `.gitignore` containing `*` inside `.opencode-local/`, which
+ocdash writes automatically. Adding `.opencode-local/` to the project's own
+`.gitignore` is still recommended.
+
+### npm cache must live in the project
+
+Fence denies the shared `~/.npm`, so installing OpenCode's plugins fails unless
+npm's cache and logs are redirected. ocdash sets `npm_config_cache` and
+`npm_config_logs_dir` (upper- and lower-case) into `.opencode-local/`.
+
+## Part 2 — OpenCode integration (v2.3.0)
+
+### Launch model
+
+`opencode serve --hostname 127.0.0.1 --port PORT` runs the API and the web UI in
+one process. ocdash starts it with the project as the working directory, inside
+Fence. The documentation also supports running this foreground server under a
+supervisor such as systemd.
+
+### Automatic login with `auth_token`
+
+OpenCode accepts `?auth_token=<base64("opencode:" + password)>` on startup. The
+frontend (`packages/app/src/entry.tsx`) reads it, builds an in-memory server
+connection, and removes it from the address bar with `history.replaceState`. The
+password is passed to the server as `OPENCODE_PASSWORD`. This lets the launcher
+open a logged-in tab without patching OpenCode.
+
+Caveats: the URL contains a reusable credential while the server runs; and a
+plain reload of the tab shows the login screen, because the web UI does not
+persist the credential. Clicking **Open** in the dashboard gives a fresh link.
+
+### Browser project state is per origin
+
+The browser keeps which projects it has "used" and the last one, keyed by the
+server, in persistent storage scoped to the page origin (scheme + host + port).
+That is why a stable per-project port matters: it keeps each project's browser
+origin (and its remembered state) across restarts. A fresh browser profile
+starts empty.
+
+### API endpoints observed
+
+The V2 API lives under `/api/` (documented, but marked experimental; V1 used
+paths without the prefix). Observed in v2.3.0:
+
+- `GET /api/info` — server information.
+- `GET /api/location` (optional `location[directory]`) — resolves a directory
+  and returns `{directory, project:{id, directory, canonical}}`. Calling it
+  registers the project on the server as a side effect; with no parameter it
+  returns the server's own working directory.
+- `GET /api/project` — registered projects.
+- `GET /api/session` (`directory`, `limit`, `order`, `parentID`) — sessions.
+- `POST /api/session` — create a session (documented).
+- `GET /api/worktree?projectID=…`, `POST /api/worktree/refresh`.
+
+Authentication is HTTP Basic with username `opencode`. Unknown paths fall
+through to the frontend HTML, so a missing endpoint returns the app, not a JSON
+404.
+
+### The frontend and a possible single-project mode
+
+The web UI is a SolidJS app (`packages/app`). The home page renders two
+independent components, `HomeProjects` and `HomeSessions`; a home controller
+tracks a `{server, directory}` selection and validates it against the server's
+loaded projects. `projects.add(directory)` calls `GET /api/location` and then
+marks the project used. Session URLs look like
+`/server/<base64(server-url)>/session/<id>`.
+
+This suggests an optional "single-project" mode: on startup, connect to the
+current server, call `GET /api/location` to discover its directory, ensure that
+project is selected, render `HomeSessions`, and hide `HomeProjects` (project
+list, server selector, Add-project button). It should be opt-in so the normal
+multi-server interface is unchanged. Hiding the selector is a UI change only;
+Fence remains the access boundary. Building it needs Bun and a local frontend
+build, so it was deferred.
+
+## Part 3 — Known limitations
+
+- The agent inherits the server's environment, so it can read its own
+  `OPENCODE_PASSWORD` and the provider API key. Hiding the key would require a
+  separate credential proxy.
+- The agent can read and modify its own project's database and session history.
+- Fence is described by its authors as defense-in-depth, not a hard boundary
+  against actively malicious code.
+- Hiding OpenCode's project/server selector is a UI simplification, not access
+  control.
+
+## Part 4 — Open items
+
+- Optional single-project frontend mode (see above).
+- Hide the provider key from the agent (a local credential proxy).
+- Optional systemd user unit to start the dashboard at login.
+- Optional local reverse proxy giving each project a stable hostname, so a
+  reload keeps working; needs care with streaming responses, WebSockets and
+  cookies.
+- Automate the `xhost` rule for each login.
+- A small audit script to re-check the sandbox after Fence upgrades.
+- `ocdash.py` still uses the legacy `~/.config/ocweb/` and
+  `~/.local/state/ocweb/` paths; consider renaming for consistency.
+
+## Part 5 — Upstream reports
+
+Two security issues were reported to the Fence project (which follows a 90-day
+disclosure policy):
+
+1. Default mounts expose `/run` (SSH agent, D-Bus, Docker socket) despite
+   `defaultDenyRead: true`.
+2. With `-p`, the host `/tmp` is mounted read-write and `denyRead` entries under
+   `/tmp` are ignored, exposing pathname Unix sockets (X11 was shown to be an
+   escape).
+
+Provider-key exposure and the agent reading its own database are accepted
+limitations for now, not reported.

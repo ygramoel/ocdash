@@ -1,0 +1,130 @@
+// Example Fence policy for ocdash.
+//
+// Fence discovers its policy using the project directory as the working
+// directory. ocdash always starts OpenCode through Fence, so a missing or
+// broken policy makes the start fail rather than run the agent unsandboxed.
+//
+// This policy denies reads by default and allows writes only to the current
+// project ("."). Adjust the network allowlist to your provider.
+//
+// Configuration reference:
+// https://github.com/fencesandbox/fence/blob/main/docs/configuration.md
+{
+  // Allow pseudo-terminal access (more than plain stdin/stdout/stderr).
+  "allowPty": true,
+
+  "filesystem": {
+    "defaultDenyRead": true,
+    // Read-only paths the agent needs to run OpenCode itself.
+    "allowRead": [
+      "~/.opencode",        // opencode CLI installation
+      "~/.config/opencode"  // opencode shared config (provider setup)
+    ],
+    // The only writable location is the project itself.
+    "allowWrite": [
+      "."
+    ],
+    // Defense in depth. Note: Fence 0.1.67 mounts the host /tmp into the
+    // sandbox when a port is exposed with -p, which undoes deny rules under
+    // /tmp. ocdash therefore wraps Fence in `bwrap --tmpfs /tmp`; keep that.
+    "denyRead": [
+      "/run",
+      "/tmp/.X11-unix"
+    ]
+  },
+
+  "command": {
+    // Detect multi-token commands executed indirectly by other commands.
+    "runtimeExecPolicy": "argv",
+    // Defaults add a built-in deny list.
+    "useDefaults": true,
+    "deny": [
+      // Git commands that modify remote state
+      "git push",
+      "git reset",
+      "git clean",
+      "git checkout --",
+      "git rebase",
+      "git merge",
+
+      // Package publishing
+      "npm publish",
+      "pnpm publish",
+      "yarn publish",
+      "cargo publish",
+      "twine upload",
+      "gem push",
+
+      // Privilege escalation
+      "sudo",
+
+      // GitHub CLI commands that modify remote state
+      "gh pr create",
+      "gh pr merge",
+      "gh pr close",
+      "gh pr reopen",
+      "gh pr review",
+      "gh pr comment",
+      "gh release create",
+      "gh release delete",
+      "gh repo create",
+      "gh repo fork",
+      "gh repo delete",
+      "gh issue create",
+      "gh issue close",
+      "gh issue comment",
+      "gh gist create",
+      "gh workflow run",
+      "gh api",
+      "gh auth login",
+      "gh secret set",
+      "gh secret delete",
+      "gh variable set",
+      "gh variable delete"
+    ]
+  },
+
+  "network": {
+    "allowedDomains": [
+      // Your model provider (example: Melious)
+      "api.melious.ai",
+      "melious.ai",
+
+      // OpenCode model registry / docs
+      "opencode.ai",
+      "api.opencode.ai",
+      "models.dev",
+
+      // Git hosting
+      "github.com",
+      "api.github.com",
+      "raw.githubusercontent.com",
+      "codeload.github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+
+      // Package registries
+      "registry.npmjs.org",
+      "*.npmjs.org",
+      "registry.yarnpkg.com",
+      "pypi.org",
+      "files.pythonhosted.org",
+      "crates.io",
+      "static.crates.io",
+      "index.crates.io",
+      "proxy.golang.org",
+      "sum.golang.org",
+      "formulae.brew.sh"
+    ],
+    "deniedDomains": [
+      // Cloud metadata APIs (prevent credential theft)
+      "169.254.169.254",
+      "metadata.google.internal",
+      "instance-data.ec2.internal",
+
+      // Telemetry
+      "statsig.anthropic.com",
+      "*.sentry.io"
+    ]
+  }
+}
