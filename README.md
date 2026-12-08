@@ -225,7 +225,7 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
 ~/.config/ocweb/secret          dashboard access token (mode 600)
 ~/.local/state/ocweb/logs/      one log per project server
 <project>/.opencode-local/      per-project data (git-ignored)
-<project>/fence.json        per-project extra access, when configured
+<project>/fence.json            per-project extra access, when configured
 ```
 
 ## Troubleshooting
