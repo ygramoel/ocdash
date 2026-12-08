@@ -15,6 +15,8 @@ cannot read another project's files or conversations.
 New to OpenCode, Fence, bubblewrap or local model providers? Start with the
 [introduction](docs/introduction.md).
 
+![The ocdash dashboard: a list of projects, each with Open, Config and related actions](docs/dashboard.png)
+
 ## Why
 
 Handing an AI agent the ability to read and write your files raises two very
