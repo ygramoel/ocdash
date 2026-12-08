@@ -258,6 +258,13 @@ The reasoning behind the sandbox and the OpenCode integration, including known
 limitations and open items, is in
 [`docs/design-notes.md`](docs/design-notes.md).
 
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for how to help
+and [CHANGELOG.md](CHANGELOG.md) for what has changed. To report a security
+issue, please follow [SECURITY.md](SECURITY.md) instead of opening a public
+issue.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -1,0 +1,34 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-08
+
+Initial public release.
+
+### Added
+
+- `ocdash.py`: a local dashboard that runs one sandboxed OpenCode server per
+  project, with add / open / stop / remove, a folder picker limited to configured
+  roots, per-project logs, and an on-demand credentials dialog.
+- Per-project configuration: a **Config** dialog and the `ocweb.py`
+  `--allow-read` / `--allow-write` / `--allow-domain` flags write a managed
+  `<project>/fence.json` (inheriting the shared policy with `extends: "@base"`),
+  with a **Verify** action that runs `fence config show`.
+- `ocweb.py`: a single-project command-line launcher.
+- Per-project OpenCode data, state, cache and npm cache under
+  `<project>/.opencode-local/`, kept out of Git.
+- A fresh random password per server start, with automatic login through the
+  `auth_token` URL parameter, and a stable port per project.
+- Sandbox launched as `bwrap --dev-bind / / --tmpfs /tmp fence -p PORT -- …` so
+  the sandbox cannot see the host `/tmp`.
+- Example `fence.jsonc` and `opencode.jsonc` under `examples/`.
+- `docs/`: an introduction, a per-project configuration guide, and design notes.
+
+[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.1.0
