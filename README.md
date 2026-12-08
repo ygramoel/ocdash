@@ -108,7 +108,7 @@ service.
 ## Install
 
 ```sh
-git clone https://github.com/<you>/ocdash.git
+git clone https://github.com/ygramoel/ocdash.git
 cd ocdash
 chmod +x ocdash.py ocweb.py
 install -m755 ocdash.py ocweb.py ~/.local/bin/   # or any directory on PATH
