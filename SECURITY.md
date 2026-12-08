@@ -7,7 +7,7 @@ Please report security issues **privately**. Do not open a public issue.
 Preferred: GitHub's **private vulnerability reporting** — open the repository's
 **Security** tab and click **Report a vulnerability**.
 
-You can also email johan.cockx@sikando.com
+You can also email security@sikando.com
 
 Please include, if you can: a description, steps to reproduce, the affected
 version, and any suggested fix or mitigation.
