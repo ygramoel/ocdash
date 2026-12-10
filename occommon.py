@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -91,7 +92,9 @@ def answering(port, password):
 
 
 def register_project(port, password):
-    """Resolve the server's own location, which registers its project."""
+    """Resolve the server's own location, which registers its project on the
+    server, so it shows up in OpenCode's list of recent projects. A failure is
+    not fatal, so it warns and returns False rather than raising."""
     request = urllib.request.Request(
         f"http://127.0.0.1:{port}/api/location",
         headers={"Authorization": f"Basic {auth_token(password)}"},
@@ -99,7 +102,8 @@ def register_project(port, password):
     try:
         with urllib.request.urlopen(request, timeout=5):
             return True
-    except (OSError, ValueError):
+    except (OSError, ValueError) as exc:
+        print(f"Warning: could not register the project: {exc}", file=sys.stderr)
         return False
 
 

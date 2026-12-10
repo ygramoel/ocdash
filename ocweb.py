@@ -133,8 +133,7 @@ def main():
                 raise RuntimeError(f"Fence/OpenCode exited with code {process.returncode}")
             if occommon.listening(port) and occommon.answering(port, password):
                 print(f"Server ready: {base_url}", flush=True)
-                if not occommon.register_project(port, password):
-                    print("Warning: could not register the project", file=sys.stderr)
+                occommon.register_project(port, password)
                 if args.no_browser:
                     # Without a browser the login URL is the only way in.
                     print(f"Login URL (contains this run's password): {login_url}",
