@@ -25,8 +25,10 @@ or the dashboard's security deserve extra care:
   (loopback-only, bearer token, `Host` header, `roots` restriction) intact.
 - Prefer the Python standard library. A new dependency needs a good reason and
   should be discussed in an issue first.
-- Match the surrounding style. The two scripts deliberately share a few small
-  helpers rather than importing a common module, so each stays a single file.
+- Match the surrounding style. The storage, environment and policy helpers
+  shared by the launchers live in `occommon.py`, imported by `ocweb.py` and
+  `octui.py`; keep the entry-point scripts thin and put shared logic there.
+  (`ocdash.py` is still self-contained; migrating it is an open item.)
 
 ## Development
 
@@ -36,14 +38,15 @@ There are no third-party dependencies and no build step.
 # run the dashboard from a checkout
 ./ocdash.py
 
-# run the single-project launcher
+# run the single-project launchers
 ./ocweb.py --init ~/projects/demo
+./octui.py ~/projects/demo
 ```
 
 At minimum, check that your changes compile:
 
 ```sh
-python3 -m py_compile ocdash.py ocweb.py
+python3 -m py_compile ocdash.py ocweb.py octui.py occommon.py
 ```
 
 There is no automated test suite yet. When you change the dashboard, exercise the
@@ -57,7 +60,8 @@ read files outside its project.
 2. Keep commits focused and explain the "why" in the message.
 3. Update the README, `docs/` and [CHANGELOG.md](CHANGELOG.md) when behaviour
    changes.
-4. Make sure `python3 -m py_compile ocdash.py ocweb.py` passes.
+4. Make sure `python3 -m py_compile ocdash.py ocweb.py octui.py occommon.py`
+   passes.
 
 ## License
 

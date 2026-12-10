@@ -7,7 +7,8 @@ ocdash is a small, standard-library-only Python tool that starts
 sandbox, one server per project, and gives you a local browser dashboard to
 add, open, stop and remove projects. Each project keeps its own OpenCode data,
 settings, caches and sessions inside the project folder, so one project's agent
-cannot read another project's files or conversations.
+cannot read another project's files or conversations. A single project can also
+be run from the terminal (the TUI) in the same sandbox.
 
 > Status: works on Linux; tested against Fence 0.1.67 and OpenCode 2.3.0.
 > Aimed at a single user on a personal Linux desktop, not a multi-tenant server.
@@ -42,7 +43,8 @@ takes the stricter path:
 - The launcher talks to **any OpenAI-compatible provider**; the author uses
   [Melious](https://melious.ai), which offers European-hosted inference, but no
   provider is special-cased.
-- You use OpenCode's **browser interface**, not the TUI.
+- You can use OpenCode's **browser interface** or its **terminal interface**
+  (TUI); both run the whole agent inside Fence.
 
 See [Security model](#security-model-and-what-it-does-not-protect) for an honest
 account of what this does and does not protect.
@@ -50,16 +52,15 @@ account of what this does and does not protect.
 ## Architecture
 
 ```
-                    your browser
-          ┌──────────────────────────────┐
-          │  http://127.0.0.1:8750       │   ocdash dashboard
-          └───────────────┬──────────────┘
+   your browser ──▶ ocdash dashboard (127.0.0.1:8750)
+   your terminal ─▶ octui.py [project]  (or ocweb.py)
                           │  add / open / stop / remove
-                          │  (one server per project)
+                          │  (one server per project; one TUI per project)
           ┌───────────────▼───────────────────────────────────────┐
           │  bwrap --dev-bind / / --tmpfs /tmp                    │
           │    fence -p <port> --                                 │
           │      opencode serve --hostname 127.0.0.1 --port <port>│
+          │    fence -- opencode --standalone                     │
           └───────────────┬───────────────────────────────────────┘
                           │  project-local storage
           ┌───────────────▼───────────────┐
@@ -75,10 +76,12 @@ account of what this does and does not protect.
 | File | What it does |
 |------|--------------|
 | `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, opens the browser already logged in, and shows logs and per-run credentials. |
-| `ocweb.py` | Single-project launcher, for use from the command line. Shares the same sandbox launch and storage layout as the dashboard. |
+| `ocweb.py` | Single-project browser launcher, for use from the command line. Shares the same sandbox launch and storage layout as the dashboard. |
+| `octui.py` | Single-project terminal (TUI) launcher. Runs OpenCode's TUI with a private server in the same sandbox and storage layout. |
+| `occommon.py` | Shared helpers used by `ocweb.py` and `octui.py` (private storage, sandbox environment and command, project-local Fence policy). |
 
-Both require only the Python standard library — no database, no background
-service.
+All of them require only the Python standard library — no database, no
+background service.
 
 ## How it works
 
@@ -98,6 +101,11 @@ service.
 - **Stable port per project.** The chosen port is saved in
   `.opencode-local/port`, so each project keeps its own browser origin (and thus
   its own remembered project/session state).
+- **Terminal interface, same sandbox.** `octui.py` runs
+  `fence -- opencode --standalone` for one project. `--standalone` gives the TUI
+  its own private server, so one terminal is one project and no shared
+  background service is started. There is no port and no password; the terminal
+  is passed straight through.
 - **Fail closed.** OpenCode is only ever started through Fence. A missing or
   broken policy makes the start fail; there is no unsandboxed fallback.
 
@@ -108,20 +116,25 @@ service.
 - [`fence`](https://github.com/fencesandbox/fence) (tested with 0.1.67)
 - [`opencode`](https://opencode.ai) 2.x
 - Python 3.8+ (standard library only)
-- A Fence policy that denies by default, and an OpenCode config with a provider
+- A Fence policy that denies by default, and an OpenCode config with a provider.
+  For the terminal interface the policy must also set `"allowPty": true` and
+  allow reading the OpenCode install (`~/.opencode`, `~/.config/opencode`) — the
+  example policy below does both.
 
 ## Install
 
 ```sh
 git clone https://github.com/ygramoel/ocdash.git
 cd ocdash
-chmod +x ocdash.py ocweb.py
-install -m755 ocdash.py ocweb.py ~/.local/bin/   # or any directory on PATH
+chmod +x ocdash.py ocweb.py octui.py
+install -m755 ocdash.py ocweb.py octui.py occommon.py ~/.local/bin/   # or any directory on PATH
 ```
 
 To update later, reinstall the same way (or, instead of copying, symlink
-`ocdash.py` and `ocweb.py` from this directory into your `PATH`), then restart
-the dashboard. See [Troubleshooting](#troubleshooting).
+`ocdash.py`, `ocweb.py`, `octui.py` and `occommon.py` from this directory into
+your `PATH`; `ocweb.py` and `octui.py` import `occommon.py`, so a symlink must
+resolve to a directory that also contains it), then restart the dashboard.
+See [Troubleshooting](#troubleshooting).
 
 ## Quick start
 
@@ -147,8 +160,37 @@ For a single project from the shell:
 ```sh
 cd ~/projects/myproject
 ocweb.py --init     # first time only
-ocweb.py            # later
+ocweb.py            # browser interface, later
+
+octui.py            # terminal (TUI) interface, same project storage
 ```
+
+`--init` in either launcher prepares the shared per-project storage, so it is
+only needed once.
+
+## Terminal interface (TUI)
+
+`ocweb.py` and the dashboard serve OpenCode's browser interface. `octui.py`
+runs OpenCode's terminal interface for a single project instead, in the same
+sandbox:
+
+```sh
+cd ~/projects/myproject
+octui.py            # after --init (either launcher); run octui.py --init if needed
+```
+
+- It runs `fence -- opencode --standalone` (wrapped in the same
+  `bwrap --tmpfs /tmp`), so the TUI gets its own private OpenCode server: one
+  terminal is one project, with no shared background service and no per-user
+  session database.
+- It uses the same `<project>/.opencode-local/` storage and the same
+  `<project>/fence.json` policy, so the browser and terminal interfaces share
+  that project's sessions and settings.
+- It needs an interactive terminal, and supports the same `--allow-read` /
+  `--allow-write` / `--allow-domain` flags as `ocweb.py`.
+- Do **not** run `octui.py` and a browser server (the dashboard or `ocweb.py`)
+  for the same project at the same time: the TUI's private server and the
+  browser server would open the same database.
 
 ## Configuration
 
@@ -237,6 +279,12 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
 - **Blank or stale OpenCode tab** — the web UI does not keep credentials across a
   reload. Go back to the dashboard and click **Open** for a fresh link.
 - **Start fails** — open **Log** in the dashboard; a Fence policy error appears there.
+- **`octui.py` says it needs a terminal** — run it from an interactive shell,
+  not from a script or a tool that captures output.
+- **The TUI starts but exits at once, or its commands fail** — the project's
+  policy must set `"allowPty": true` and allow reading the OpenCode install
+  (`~/.opencode`, `~/.config/opencode`); check with `fence config show` in the
+  project directory.
 - **Dashboard port busy** — change `port` in `config.json` and restart.
 - **Changed the code, but nothing changed in the browser** — the dashboard serves
   the HTML compiled into the running Python process, so editing `ocdash.py` has
@@ -248,11 +296,12 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
 ## Status and roadmap
 
 Working: multi-project dashboard, per-project sandboxed servers, local storage,
-automatic login, stable ports, clean shutdown.
+automatic login, stable ports, the terminal (TUI) interface, clean shutdown.
 
-Open (see the issue tracker): a single-project view that hides OpenCode's
-project selector; hiding the provider key from the agent; optional systemd
-autostart; running the dashboard as a local reverse proxy for stable URLs.
+Open (see the issue tracker): running the OpenCode desktop app against a
+project's sandboxed server; a single-project view that hides OpenCode's project
+selector; hiding the provider key from the agent; optional systemd autostart;
+running the dashboard as a local reverse proxy for stable URLs.
 
 ## Design and development notes
 

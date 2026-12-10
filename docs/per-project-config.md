@@ -23,7 +23,8 @@ You rarely need to edit anything by hand.
   resolved `filesystem` and `network`, so you can see exactly what Fence will
   apply. Changes apply when the project's server restarts: **Stop**, then
   **Open**.
-- **Command line.** `ocweb.py` takes repeatable flags:
+- **Command line.** `ocweb.py` (browser) and `octui.py` (terminal) take the same
+  repeatable flags:
 
   ```sh
   ocweb.py --allow-read ~/shared/reference-data \
@@ -38,7 +39,8 @@ Both write the same file, `<project>/fence.json`, which begins with
 a file it created. If you prefer comments or full manual control, create a
 `fence.jsonc` instead: Fence prefers it, and then the tool leaves the project
 alone (the dashboard shows a warning when that happens). Neither the dashboard
-nor `ocweb.py` ever touches your shared `~/.config/fence/fence.jsonc`.
+nor the command-line launchers (`ocweb.py`, `octui.py`) ever touch your shared
+`~/.config/fence/fence.jsonc`.
 
 ## The `fence.json` file (manual editing)
 

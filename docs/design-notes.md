@@ -12,7 +12,7 @@ paths, hostnames or configuration are included.
 2. Keep each project's conversation history, snapshots and caches separate, so
    one project's agent cannot read another project's data.
 3. Use OpenCode's browser interface, with automatic login and a stable
-   per-project address.
+   per-project address, or its terminal interface for a single project.
 
 ## Part 1 — Sandbox and storage
 
@@ -123,6 +123,34 @@ one process. ocdash starts it with the project as the working directory, inside
 Fence. The documentation also supports running this foreground server under a
 supervisor such as systemd.
 
+### TUI launcher (`octui.py`)
+
+`ocweb.py` and `ocdash.py` serve the browser interface. `octui.py` runs the
+terminal interface for a single project. Plain `opencode` would discover or
+start one *shared* background service per user account
+(`~/.local/state/opencode/service.json`), which does not fit the per-project
+model, so `octui.py` runs:
+
+```
+bwrap --dev-bind / / --tmpfs /tmp fence -- opencode --standalone
+```
+
+`--standalone` gives the TUI its own private server, so one terminal is one
+project, with no shared daemon and no per-user session database. Other
+differences from the browser launchers:
+
+- No port and no `fence -p`, so none of the host-`/tmp` exposure applies. The
+  outer `bwrap --tmpfs /tmp` is kept for consistency and defence in depth.
+- No password, no readiness poll: the TUI talks to its own private server.
+- The launcher `os.execvpe`s the sandbox instead of forking a new session, so
+  the TUI owns the terminal and Ctrl+C, resizing and the exit status pass
+  through unchanged.
+- It needs `"allowPty": true` and read access to the OpenCode install
+  (`~/.opencode`, `~/.config/opencode`); the example policy sets both.
+
+The storage, environment and policy handling is shared with `ocweb.py` through
+`occommon.py` (and `ocdash.py` still carries its own copy — see Part 4).
+
 ### Automatic login with `auth_token`
 
 OpenCode accepts `?auth_token=<base64("opencode:" + password)>` on startup. The
@@ -189,9 +217,19 @@ build, so it was deferred.
   against actively malicious code.
 - Hiding OpenCode's project/server selector is a UI simplification, not access
   control.
+- The TUI's private server and a browser server for the same project would open
+  the same SQLite database, so `octui.py` is meant to be used *instead of*, not
+  alongside, the browser server for a given project.
 
 ## Part 4 — Open items
 
+- Run the OpenCode **desktop app** against a project's sandboxed
+  `opencode serve` (a GUI client, so the agent stays inside Fence), rather than
+  sandboxing the Electron app itself: that would need a display socket (Wayland;
+  X11 is a documented escape), the session D-Bus for portals, `/dev/dri` and
+  likely `--no-sandbox` for Chromium, which weakens the containment.
+- Migrate `ocdash.py` to `occommon.py`, so the storage, environment and policy
+  code now shared by `ocweb.py` and `octui.py` is not duplicated a third time.
 - Optional single-project frontend mode (see above).
 - Hide the provider key from the agent (a local credential proxy).
 - Optional systemd user unit to start the dashboard at login.

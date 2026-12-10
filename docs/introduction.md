@@ -36,8 +36,9 @@ You do not need to understand all of these to use ocdash, but it helps to know
 what each one does.
 
 **OpenCode** — the AI coding agent. Open and source-available, usable from a
-terminal or a browser. ocdash uses its browser interface; `opencode serve` runs
-the agent and the web UI in one process.
+terminal, a browser or a desktop app. ocdash runs it inside Fence and lets you
+use either its browser interface (`opencode serve`) or its terminal interface
+(the TUI, via `octui.py`).
 → <https://opencode.ai>
 
 **bubblewrap (`bwrap`)** — a low-level Linux tool that builds a sandbox out of
@@ -58,16 +59,19 @@ offers European-hosted inference; the choice is yours.
 
 **ocdash** — the small piece that ties it together. It starts one sandboxed
 OpenCode server per project, keeps each project's data in its own folder, opens
-the browser already logged in, and gives you a dashboard to manage it all.
+the browser already logged in, and gives you a dashboard to manage it all. For a
+single project you can use the terminal interface instead, in the same sandbox.
 
 ## How the pieces fit
 
 ```
   your browser ──▶ ocdash dashboard (127.0.0.1)
+  your terminal ─▶ octui.py (one project)
                        │  starts / stops / opens
                        ▼
-                bwrap ──▶ Fence ──▶ opencode serve
-             (namespaces) (policy)      │
+                bwrap ──▶ Fence ──▶ opencode serve         (browser)
+             (namespaces) (policy)  opencode --standalone  (terminal)
+                                       │
                                        ├── your project files (only)
                                        └──▶ your model provider (only the
                                             domains you allowed)
