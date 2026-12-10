@@ -32,6 +32,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config: add the editor's paths read-only to the Fence policy (see the
   commented block in `examples/fence.jsonc`). OpenCode's `permissions` are not
   involved; the editor runs inside the sandbox, so Fence is the gate.
+- Documented a commented, opt-in read for `~/.gitconfig` (after auditing it for
+  embedded credentials), so commits the agent makes use your identity; the
+  example warns against allowing `~/.config/git` or `~/.git-credentials`.
 
 ## [0.1.0] - 2026-12-08
 

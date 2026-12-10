@@ -224,7 +224,9 @@ first run, the default root is your home directory.
 
 Start from [`examples/fence.jsonc`](examples/fence.jsonc). It denies reads by
 default, allows writes only to the project (`.`), and returns a network
-allowlist for your provider, GitHub and package registries.
+allowlist for your provider, GitHub and package registries. The example also
+carries commented, opt-in reads for your terminal-editor config and — after you
+audit it for credentials — `~/.gitconfig`.
 
 ### `~/.config/opencode/opencode.jsonc`
 

@@ -37,7 +37,15 @@
       // "~/.config/emacs",
       // "~/.vim",
       // "~/.vimrc",
-      // "~/.emacs.d"
+      // "~/.emacs.d",
+
+      // Your Git identity and aliases, so commits the agent makes are yours.
+      // Audit the file first: ~/.gitconfig can carry credentials in
+      // http.<url>.extraHeader, url.<base>.insteadOf (https://user:token@host)
+      // or an inline credential.helper. Do NOT allow the whole ~/.config/git
+      // directory (it may contain a plaintext credentials file) or
+      // ~/.git-credentials.
+      // "~/.gitconfig"
     ],
     // The only writable location is the project itself.
     "allowWrite": [
