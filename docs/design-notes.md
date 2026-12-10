@@ -148,8 +148,8 @@ differences from the browser launchers:
 - It needs `"allowPty": true` and read access to the OpenCode install
   (`~/.opencode`, `~/.config/opencode`); the example policy sets both.
 
-The storage, environment and policy handling is shared with `ocweb.py` through
-`occommon.py` (and `ocdash.py` still carries its own copy — see Part 4).
+The storage, environment, sandbox-command and policy handling is shared with the
+other launchers through `occommon.py`.
 
 ### Automatic login with `auth_token`
 
@@ -228,8 +228,6 @@ build, so it was deferred.
   sandboxing the Electron app itself: that would need a display socket (Wayland;
   X11 is a documented escape), the session D-Bus for portals, `/dev/dri` and
   likely `--no-sandbox` for Chromium, which weakens the containment.
-- Migrate `ocdash.py` to `occommon.py`, so the storage, environment and policy
-  code now shared by `ocweb.py` and `octui.py` is not duplicated a third time.
 - Optional single-project frontend mode (see above).
 - Hide the provider key from the agent (a local credential proxy).
 - Optional systemd user unit to start the dashboard at login.

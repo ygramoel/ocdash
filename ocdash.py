@@ -32,7 +32,6 @@ domains on top of the shared Fence policy, and can verify the result by running
 """
 
 import argparse
-import base64
 import hashlib
 import hmac
 import json
@@ -43,26 +42,18 @@ import re
 import secrets
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-PRIVATE_NAME = ".opencode-local"
-PORT_FILE = "port"
-USERNAME = "opencode"
-POLICY_FILE = "fence.json"
-POLICY_JSONC = "fence.jsonc"
-POLICY_BASE = "@base"
-# A hostname, optionally with a leading wildcard label, or a plain label.
-DOMAIN_RE = re.compile(
-    r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
+import occommon
+from occommon import OcError, PRIVATE_NAME, PORT_FILE, USERNAME
+
 DEFAULT_DASHBOARD_PORT = 8750
 PROJECT_PORT_RANGE = (10000, 32000)  # below Linux's ephemeral port range
 STARTUP_TIMEOUT = 30
@@ -82,8 +73,10 @@ STATE_DIR = _xdg("XDG_STATE_HOME", ".local/state") / "ocweb"
 LOG_DIR = STATE_DIR / "logs"
 
 
-class UserError(Exception):
-    """An error whose message is safe to show to the person using the UI."""
+class UserError(OcError):
+    """An error with an HTTP status, safe to show to the person using the UI.
+    occommon raises the OcError base class directly; the HTTP layer maps both
+    onto a response."""
 
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -93,114 +86,12 @@ class UserError(Exception):
 # ---------------------------------------------------------------- helpers
 
 
-def listening(port):
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=0.2):
-            return True
-    except OSError:
-        return False
-
-
-def port_free(port):
-    if listening(port):
-        return False
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        try:
-            sock.bind(("127.0.0.1", port))
-        except OSError:
-            return False
-    return True
-
-
 def new_port(taken):
     for _ in range(500):
         port = random.randint(*PROJECT_PORT_RANGE)
-        if port not in taken and port_free(port):
+        if port not in taken and occommon.port_free(port):
             return port
     raise UserError("could not find a free port")
-
-
-def auth_token(password):
-    """Base64 of "user:password", as expected by OpenCode's ?auth_token=."""
-    return base64.b64encode(f"{USERNAME}:{password}".encode()).decode()
-
-
-def login_url(port, password):
-    # Always 127.0.0.1 (never "localhost"): browser storage is per origin.
-    token = urllib.parse.quote(auth_token(password), safe="")
-    return f"http://127.0.0.1:{port}/?auth_token={token}"
-
-
-def answering(port, password):
-    """True once the HTTP server itself responds, not just the TCP port."""
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/info",
-        headers={"Authorization": f"Basic {auth_token(password)}"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=1):
-            return True
-    except urllib.error.HTTPError:
-        return True  # the server answered, whatever the status
-    except (OSError, ValueError):
-        return False
-
-
-def register_project(port, password):
-    """Resolve the server's own location, which registers its project."""
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/api/location",
-        headers={"Authorization": f"Basic {auth_token(password)}"},
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=5):
-            return True
-    except (OSError, ValueError) as exc:
-        print(f"Warning: could not register the project: {exc}", file=sys.stderr)
-        return False
-
-
-def stored_port(private):
-    """The port saved by ocweb.py for this project, or None."""
-    path = private / PORT_FILE
-    if path.is_symlink():
-        return None
-    try:
-        value = int(path.read_text().strip())
-    except (OSError, ValueError):
-        return None
-    return value if 1 <= value <= 65535 else None
-
-
-def ensure_private(project):
-    """Create the project's private OpenCode storage, refusing symlinks."""
-    private = project / PRIVATE_NAME
-    if private.is_symlink():
-        raise UserError(f"private storage must not be a symlink: {private}")
-    if private.exists() and not private.is_dir():
-        raise UserError(f"private storage is not a directory: {private}")
-    private.mkdir(mode=0o700, exist_ok=True)
-    for name in ("data", "state", "cache"):
-        folder = private / name
-        if folder.is_symlink():
-            raise UserError(f"private storage subdirectory must not be a symlink: {folder}")
-        folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    for name in ("npm-cache", "npm-logs"):
-        folder = private / name
-        if folder.is_symlink():
-            raise UserError(f"private storage subdirectory must not be a symlink: {folder}")
-        folder.mkdir(exist_ok=True, mode=0o700)
-    # Keep Git (including OpenCode's snapshot repository, which lives inside
-    # this folder and snapshots the project's work tree) away from this
-    # folder. Otherwise every snapshot captures the snapshot store itself.
-    try:
-        with open(private / ".gitignore", "x") as handle:
-            handle.write("*\n")
-    except FileExistsError:
-        pass
-    except OSError as exc:
-        raise UserError(f"cannot write {private / '.gitignore'}: {exc.strerror or exc}")
-    return private
 
 
 def in_roots(path, roots):
@@ -218,123 +109,8 @@ def in_roots(path, roots):
     return False
 
 
-def write_private_file(path, text):
-    """Atomically write a file readable only by the current user."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as handle:
-        handle.write(text)
-    os.replace(tmp, path)
-
-
 def project_id(path):
     return hashlib.sha256(path.encode()).hexdigest()[:12]
-
-
-def empty_policy():
-    return {"allowRead": [], "allowWrite": [], "allowedDomains": []}
-
-
-def _policy_string_list(value):
-    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
-
-
-def _managed_policy(data):
-    """True if `data` is a project policy file written by this program. We only
-    rewrite files we recognise, so a hand-written fence.json is never lost."""
-    if not isinstance(data, dict) or data.get("extends") != POLICY_BASE:
-        return False
-    if set(data) - {"extends", "filesystem", "network"}:
-        return False
-    filesystem = data.get("filesystem", {})
-    if not isinstance(filesystem, dict) or set(filesystem) - {"allowRead", "allowWrite"}:
-        return False
-    network = data.get("network", {})
-    if not isinstance(network, dict) or set(network) - {"allowedDomains"}:
-        return False
-    return True
-
-
-def read_policy(project):
-    """Return (status, entries). Status is one of:
-      absent   - no project policy file
-      local    - our managed fence.json
-      shadowed - a fence.jsonc exists, which Fence prefers over fence.json
-      foreign  - a fence.json exists that we did not write, or cannot parse
-    """
-    entries = empty_policy()
-    if (project / POLICY_JSONC).exists():
-        return "shadowed", entries
-    path = project / POLICY_FILE
-    if not path.exists():
-        return "absent", entries
-    if path.is_symlink():
-        return "foreign", entries
-    try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return "foreign", entries
-    if not _managed_policy(data):
-        return "foreign", entries
-    filesystem = data.get("filesystem", {})
-    network = data.get("network", {})
-    entries["allowRead"] = _policy_string_list(filesystem.get("allowRead"))
-    entries["allowWrite"] = _policy_string_list(filesystem.get("allowWrite"))
-    entries["allowedDomains"] = _policy_string_list(network.get("allowedDomains"))
-    return "local", entries
-
-
-def write_policy(project, entries):
-    status, _ = read_policy(project)
-    if status == "shadowed":
-        raise UserError(
-            f"{POLICY_JSONC} exists in this project and takes precedence over "
-            f"{POLICY_FILE}; edit that file instead")
-    if status == "foreign":
-        raise UserError(
-            f"{POLICY_FILE} exists but was not written by this dashboard; edit it by hand")
-    path = project / POLICY_FILE
-    if path.is_symlink():
-        raise UserError(f"{path} must not be a symlink")
-    document = {"extends": POLICY_BASE}
-    filesystem = {}
-    if entries["allowRead"]:
-        filesystem["allowRead"] = entries["allowRead"]
-    if entries["allowWrite"]:
-        filesystem["allowWrite"] = entries["allowWrite"]
-    if filesystem:
-        document["filesystem"] = filesystem
-    if entries["allowedDomains"]:
-        document["network"] = {"allowedDomains": entries["allowedDomains"]}
-    write_private_file(path, json.dumps(document, indent=2) + "\n")
-
-
-def policy_folder(raw):
-    if not isinstance(raw, str) or not raw.strip():
-        raise UserError("a folder path is required")
-    path = Path(raw.strip()).expanduser()
-    if not path.is_absolute():
-        raise UserError(f"the folder must be absolute (or start with ~): {raw}")
-    try:
-        path = path.resolve(strict=True)
-    except OSError as exc:
-        raise UserError(f"cannot use folder {raw}: {exc.strerror or exc}")
-    if not path.is_dir():
-        raise UserError(f"not a directory: {path}")
-    return str(path)
-
-
-def policy_domain(raw):
-    if not isinstance(raw, str) or not raw.strip():
-        raise UserError("a domain is required")
-    value = raw.strip().lower()
-    if value == "*":
-        raise UserError(
-            "refusing the catch-all domain '*'; edit the file by hand if you want it")
-    if not DOMAIN_RE.match(value):
-        raise UserError(f"not a valid domain: {raw}")
-    return value
 
 
 # ----------------------------------------------------- configuration, store
@@ -354,7 +130,7 @@ def load_config(port_override=None):
             "port": DEFAULT_DASHBOARD_PORT,
             "roots": [str(default_root if default_root.is_dir() else Path.home())],
         }
-        write_private_file(path, json.dumps(config, indent=2) + "\n")
+        occommon.write_private_file(path, json.dumps(config, indent=2) + "\n")
         print(f"Wrote default configuration: {path}", flush=True)
     port = port_override or config.get("port", DEFAULT_DASHBOARD_PORT)
     if not isinstance(port, int) or not 1 <= port <= 65535:
@@ -381,7 +157,7 @@ def load_secret():
         value = ""
     if len(value) < 32:
         value = secrets.token_urlsafe(32)
-        write_private_file(path, value + "\n")
+        occommon.write_private_file(path, value + "\n")
     return value
 
 
@@ -415,7 +191,7 @@ class Store:
             self._save()
 
     def _save(self):
-        write_private_file(self.path, json.dumps(self.projects, indent=2) + "\n")
+        occommon.write_private_file(self.path, json.dumps(self.projects, indent=2) + "\n")
 
     def add(self, project):
         with self.lock:
@@ -489,27 +265,12 @@ class Manager:
             for binary in ("bwrap", "fence", "opencode"):
                 if not shutil.which(binary):
                     raise UserError(f"{binary} not found in PATH")
-            private = ensure_private(path)
+            private = occommon.ensure_private(path)
             port = project["port"]
-            if listening(port):
+            if occommon.listening(port):
                 raise UserError(
                     f"port {port} is already in use (a leftover server of this project?)")
             password = secrets.token_hex(24)
-            env = os.environ.copy()
-            env.update({
-                "XDG_DATA_HOME": str(private / "data"),
-                "XDG_STATE_HOME": str(private / "state"),
-                "XDG_CACHE_HOME": str(private / "cache"),
-                # npm (used for OpenCode plugins) keeps its cache and logs
-                # inside the project instead of the shared ~/.npm. npm reads
-                # these variables in either case; both are set to be safe.
-                "npm_config_cache": str(private / "npm-cache"),
-                "NPM_CONFIG_CACHE": str(private / "npm-cache"),
-                "npm_config_logs_dir": str(private / "npm-logs"),
-                "NPM_CONFIG_LOGS_DIR": str(private / "npm-logs"),
-                "OPENCODE_SERVER_USERNAME": USERNAME,
-                "OPENCODE_PASSWORD": password,
-            })
             # No generated Fence configuration: Fence discovers its own
             # policy, using the project as the working directory, and fails
             # if there is none. OpenCode is never started without Fence.
@@ -520,9 +281,8 @@ class Manager:
             # private /tmp instead, whatever Fence does with it. Do not add
             # --die-with-parent here: servers are started from short-lived
             # request threads, and the signal is tied to the forking thread.
-            cmd = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                   "fence", "-p", str(port), "--", "opencode", "serve",
-                   "--hostname", "127.0.0.1", "--port", str(port)]
+            env = occommon.sandbox_env(private, password)
+            cmd = occommon.server_command(port)
             LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
                 with open(LOG_DIR / f"{project['id']}.log", "wb") as log:
@@ -543,12 +303,12 @@ class Manager:
         while time.monotonic() < deadline and run.proc.poll() is None:
             if run.stopping:
                 break
-            if listening(port) and answering(port, password):
+            if occommon.listening(port) and occommon.answering(port, password):
                 ready = True
                 break
             time.sleep(0.2)
         if ready:
-            register_project(port, password)
+            occommon.register_project(port, password)
             with self.lock:
                 if run.state == "starting":
                     run.state = "running"
@@ -570,7 +330,7 @@ class Manager:
             if not run or run.state != "running":
                 raise UserError("the server is not running")
             return {
-                "url": login_url(project["port"], run.password),
+                "url": occommon.login_url(project["port"], run.password),
                 "port": project["port"],
                 "username": USERNAME,
                 "password": run.password,
@@ -626,7 +386,7 @@ class App:
         infos = []
         for project in projects:
             info = self.manager.info(project)
-            info["policy"] = read_policy(Path(project["path"]))[0]
+            info["policy"] = occommon.read_policy(Path(project["path"]))[0]
             infos.append(info)
         return {
             "projects": infos,
@@ -705,13 +465,13 @@ class App:
             if any(p["path"] == str(path) for p in self.store.projects):
                 raise UserError("that project is already in the list")
             taken = {p["port"] for p in self.store.projects} | {self.port}
-            private = ensure_private(path)
+            private = occommon.ensure_private(path)
             # Keep the port an earlier ocweb.py run saved, so the browser
             # origin (and the browser's list of used projects) stays the same.
-            port = stored_port(private)
-            if port is None or port in taken or not port_free(port):
+            port = occommon.stored_port(private)
+            if port is None or port in taken or not occommon.port_free(port):
                 port = new_port(taken)
-            if stored_port(private) != port and not (private / PORT_FILE).is_symlink():
+            if occommon.stored_port(private) != port and not (private / PORT_FILE).is_symlink():
                 (private / PORT_FILE).write_text(f"{port}\n")
             project = {
                 "id": project_id(str(path)),
@@ -745,7 +505,7 @@ class App:
 
     def policy(self, pid):
         project = self.find(pid)
-        status, entries = read_policy(Path(project["path"]))
+        status, entries = occommon.read_policy(Path(project["path"]))
         return {
             "status": status,
             "allow_read": entries["allowRead"],
@@ -755,20 +515,20 @@ class App:
 
     def set_policy(self, pid, body):
         project = self.find(pid)
-        entries = empty_policy()
+        entries = occommon.empty_policy()
         for item in body.get("allow_read") or []:
-            value = policy_folder(item)
+            value = occommon.policy_folder(item)
             if value not in entries["allowRead"]:
                 entries["allowRead"].append(value)
         for item in body.get("allow_write") or []:
-            value = policy_folder(item)
+            value = occommon.policy_folder(item)
             if value not in entries["allowWrite"]:
                 entries["allowWrite"].append(value)
         for item in body.get("allow_domains") or []:
-            value = policy_domain(item)
+            value = occommon.policy_domain(item)
             if value not in entries["allowedDomains"]:
                 entries["allowedDomains"].append(value)
-        write_policy(Path(project["path"]), entries)
+        occommon.write_policy(Path(project["path"]), entries)
         return self.policy(pid)
 
     def resolved_policy(self, pid):
@@ -883,8 +643,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self._read_json() if method == "POST" else {}
             query = urllib.parse.parse_qs(parsed.query)
             self._json(200, self._route(app, method, path, query, body))
-        except UserError as exc:
-            self._json(exc.status, {"error": str(exc)})
+        except OcError as exc:
+            # UserError carries an HTTP status; occommon's OcError/PolicyError
+            # (raised by shared helpers) map to 400.
+            self._json(getattr(exc, "status", 400), {"error": str(exc)})
         except (BrokenPipeError, ConnectionResetError):
             pass
         except Exception as exc:  # noqa: BLE001 - report, never crash the thread
@@ -1425,7 +1187,7 @@ def main():
         else:
             webbrowser.open(url)
 
-    if listening(port):
+    if occommon.listening(port):
         if is_dashboard(port):
             print(f"Dashboard already running on port {port}.", flush=True)
             show()

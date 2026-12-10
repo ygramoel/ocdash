@@ -78,7 +78,7 @@ account of what this does and does not protect.
 | `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, opens the browser already logged in, and shows logs and per-run credentials. |
 | `ocweb.py` | Single-project browser launcher, for use from the command line. Shares the same sandbox launch and storage layout as the dashboard. |
 | `octui.py` | Single-project terminal (TUI) launcher. Runs OpenCode's TUI with a private server in the same sandbox and storage layout. |
-| `occommon.py` | Shared helpers used by `ocweb.py` and `octui.py` (private storage, sandbox environment and command, project-local Fence policy). |
+| `occommon.py` | Shared helpers used by `ocdash.py`, `ocweb.py` and `octui.py` (private storage, sandbox environment and command, project-local Fence policy). |
 
 All of them require only the Python standard library — no database, no
 background service.
@@ -132,8 +132,8 @@ install -m755 ocdash.py ocweb.py octui.py occommon.py ~/.local/bin/   # or any d
 
 To update later, reinstall the same way (or, instead of copying, symlink
 `ocdash.py`, `ocweb.py`, `octui.py` and `occommon.py` from this directory into
-your `PATH`; `ocweb.py` and `octui.py` import `occommon.py`, so a symlink must
-resolve to a directory that also contains it), then restart the dashboard.
+your `PATH`; the scripts import `occommon.py`, so a symlink must resolve to a
+directory that also contains it), then restart the dashboard.
 See [Troubleshooting](#troubleshooting).
 
 ## Quick start

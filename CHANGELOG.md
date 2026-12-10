@@ -15,12 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   background service is started. Supports the same `--allow-read` /
   `--allow-write` / `--allow-domain` flags as `ocweb.py`.
 - `occommon.py`: shared helpers (private storage, sandbox environment and
-  command, project-local Fence policy) used by `ocweb.py` and `octui.py`.
+  command, project-local Fence policy) used by `ocdash.py`, `ocweb.py` and
+  `octui.py`.
 
 ### Changed
 
-- `ocweb.py` now imports its shared helpers from `occommon.py`. No behaviour
-  change.
+- `ocdash.py` and `ocweb.py` now import their shared storage, environment,
+  sandbox-command and policy helpers from `occommon.py`. No behaviour change.
 
 ## [0.1.0] - 2026-12-08
 

@@ -25,10 +25,10 @@ or the dashboard's security deserve extra care:
   (loopback-only, bearer token, `Host` header, `roots` restriction) intact.
 - Prefer the Python standard library. A new dependency needs a good reason and
   should be discussed in an issue first.
-- Match the surrounding style. The storage, environment and policy helpers
-  shared by the launchers live in `occommon.py`, imported by `ocweb.py` and
-  `octui.py`; keep the entry-point scripts thin and put shared logic there.
-  (`ocdash.py` is still self-contained; migrating it is an open item.)
+- Match the surrounding style. The storage, environment, sandbox-command and
+  policy helpers shared by the launcher scripts live in `occommon.py`, imported
+  by `ocdash.py`, `ocweb.py` and `octui.py`; keep the entry-point scripts thin
+  and put shared logic there.
 
 ## Development
 
