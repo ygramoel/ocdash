@@ -72,9 +72,6 @@ def main():
     port = args.port if args.port is not None else (saved or occommon.free_port())
     if not 1 <= port <= 65535:
         parser.error("port must be in 1..65535")
-    if occommon.listening(port):
-        hint = " (the saved port of this project)" if port == saved else ""
-        parser.error(f"port {port}{hint} is already in use; use --port to pick another")
 
     # No auto-generated Fence configuration: Fence discovers its shared or
     # project-local policy itself, using the project as the working directory.
@@ -86,6 +83,18 @@ def main():
         parser.error(str(exc))
     if args.init:
         print(f"Initialized project storage: {private}", flush=True)
+
+    # One project, one OpenCode instance: this lock also covers the TUI, which
+    # has no port, so check it before the port-in-use test. It is released when
+    # the server (or the sandbox that inherits its fd) exits.
+    try:
+        lock = occommon.acquire_lock(private, "server")
+    except OcError as exc:
+        parser.error(str(exc))
+
+    if occommon.listening(port):
+        hint = " (the saved port of this project)" if port == saved else ""
+        parser.error(f"port {port}{hint} is already in use; use --port to pick another")
     if args.port is None and saved is None:
         port_path = private / PORT_FILE
         if port_path.is_symlink():
@@ -109,7 +118,7 @@ def main():
     # server's environment); it is only protection against everything else.
     password = secrets.token_hex(24)
     env = occommon.sandbox_env(private, password)
-    cmd = occommon.server_command(port)
+    cmd = occommon.server_command(port, lock.sandbox_fd())
     base_url = f"http://127.0.0.1:{port}"
     login_url = occommon.login_url(port, password)
     print(f"Project: {project}", flush=True)
@@ -117,8 +126,12 @@ def main():
     print(f"Starting: {' '.join(cmd)}", flush=True)
 
     try:
-        process = subprocess.Popen(cmd, cwd=project, env=env, start_new_session=True)
+        # pass_fds keeps the lock fd open in the child; `bwrap --sync-fd` then
+        # holds the lock for the server's lifetime, even if this launcher dies.
+        process = subprocess.Popen(cmd, cwd=project, env=env, start_new_session=True,
+                                   pass_fds=(lock.fd,))
     except OSError as exc:
+        lock.release()
         print(f"Could not start Fence: {exc}", file=sys.stderr)
         return 1
     def stop_requested(signum, frame):
@@ -160,6 +173,7 @@ def main():
             except subprocess.TimeoutExpired:
                 os.killpg(process.pid, signal.SIGKILL)
                 process.wait()
+        lock.release()
 
 
 if __name__ == "__main__":

@@ -106,6 +106,11 @@ background service.
   its own private server, so one terminal is one project and no shared
   background service is started. There is no port and no password; the terminal
   is passed straight through.
+- **One instance per project.** `ocdash.py`, `ocweb.py` and `octui.py` take an
+  advisory lock on `<project>/.opencode-local/lock` for as long as a project is
+  open, so the terminal and a browser server cannot use the same data at once.
+  The lock is held by the sandbox (via `bwrap --sync-fd`) and dropped by the
+  kernel when it exits, so there is no stale lock to clear.
 - **Fail closed.** OpenCode is only ever started through Fence. A missing or
   broken policy makes the start fail; there is no unsandboxed fallback.
 
@@ -188,9 +193,10 @@ octui.py            # after --init (either launcher); run octui.py --init if nee
   that project's sessions and settings.
 - It needs an interactive terminal, and supports the same `--allow-read` /
   `--allow-write` / `--allow-domain` flags as `ocweb.py`.
-- Do **not** run `octui.py` and a browser server (the dashboard or `ocweb.py`)
-  for the same project at the same time: the TUI's private server and the
-  browser server would open the same database.
+- A project can be open in only one of the three places at a time. `octui.py`,
+  `ocweb.py` and the dashboard take a per-project lock and refuse, naming the
+  tool that already has it, if it is open elsewhere. The kernel releases the
+  lock when the holder exits, so a crash never leaves a stale lock.
 
 ## Configuration
 
@@ -285,6 +291,10 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
   policy must set `"allowPty": true` and allow reading the OpenCode install
   (`~/.opencode`, `~/.config/opencode`); check with `fence config show` in the
   project directory.
+- **"this project is already open in …"** — the project is in use by another
+  `ocdash.py` / `ocweb.py` / `octui.py` instance; the message names it, with its
+  pid. Stop that one first (the dashboard's **Stop**, or Ctrl+C in the terminal).
+  There is no stale lock to remove.
 - **Dashboard port busy** — change `port` in `config.json` and restart.
 - **Changed the code, but nothing changed in the browser** — the dashboard serves
   the HTML compiled into the running Python process, so editing `ocdash.py` has

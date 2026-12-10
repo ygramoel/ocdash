@@ -76,6 +76,30 @@ denying other projects, one project's agent cannot read another project's
 sessions. This also removes the shared session database that a browser would
 otherwise use to show other projects' history.
 
+### One instance per project (the lock)
+
+Two OpenCode servers opening the same project storage at once — the TUI via
+`octui.py` and a browser server via `ocdash.py`/`ocweb.py` — is not supported
+(they share one SQLite database, snapshots and caches). The launchers prevent
+it: before starting they take an advisory `flock(2)` on
+`<project>/.opencode-local/lock`, and refuse with the holder's mode and pid if it
+is already held.
+
+Two details make this robust:
+
+- The lock fd is passed to the sandbox as `bwrap --sync-fd`, which keeps it open
+  for the sandbox's lifetime. The lock therefore tracks the sandboxed process,
+  not the launcher, so a server orphaned by a killed dashboard still holds its
+  lock.
+- `flock` is released by the kernel when the holder exits, so there is no
+  stale-lock case and no override flag. The lock file is created once and never
+  unlinked, so the lock always refers to the same inode.
+
+It is advisory: it coordinates only these tools, and it assumes a filesystem
+where `flock` works (ordinary local storage). It does not stop someone running
+`opencode` by hand in the project. The dashboard reads the lock to show
+"in use by …" and disables **Open** for that project.
+
 ### Snapshots capture the work tree
 
 OpenCode's undo/revert feature keeps a separate Git object database under
@@ -218,8 +242,8 @@ build, so it was deferred.
 - Hiding OpenCode's project/server selector is a UI simplification, not access
   control.
 - The TUI's private server and a browser server for the same project would open
-  the same SQLite database, so `octui.py` is meant to be used *instead of*, not
-  alongside, the browser server for a given project.
+  the same SQLite database; the per-project lock (Part 1) now prevents running
+  both at once.
 
 ## Part 4 — Open items
 

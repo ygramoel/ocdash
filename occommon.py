@@ -7,6 +7,7 @@ and sandbox command, and manages the project-local Fence policy.
 """
 
 import base64
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -14,12 +15,14 @@ import re
 import shutil
 import socket
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 PRIVATE_NAME = ".opencode-local"
 PORT_FILE = "port"
+LOCK_FILE = "lock"
 USERNAME = "opencode"
 POLICY_FILE = "fence.json"
 POLICY_JSONC = "fence.jsonc"
@@ -186,14 +189,150 @@ def require_binaries(names):
             raise OcError(f"{binary} not found in PATH")
 
 
+# --------------------------------------------------------------------- lock
+
+
+# One project's OpenCode data (sessions, snapshots, the SQLite database) may
+# only be used by one server/TUI at a time. The lock is an advisory flock(2) on
+# <private>/lock: the kernel releases it when the last holder exits, so there is
+# no stale-lock case to detect or override. The launcher passes the fd to the
+# sandbox as `bwrap --sync-fd`, so the lock lives exactly as long as the
+# sandboxed process (even if the launcher is killed and the server is orphaned).
+LOCK_MODE_LABELS = {
+    "tui": "a terminal session (octui.py)",
+    "server": "a browser server (ocdash.py or ocweb.py)",
+}
+
+
+def lock_holder_message(holder):
+    """A human message for a lock held by someone else."""
+    holder = holder or {}
+    who = LOCK_MODE_LABELS.get(holder.get("mode"), "another OpenCode instance")
+    detail = ""
+    pid, since = holder.get("pid"), holder.get("since")
+    if isinstance(pid, int):
+        when = (", since " + time.strftime("%Y-%m-%d %H:%M", time.localtime(since))
+                if isinstance(since, int) else "")
+        detail = f" (pid {pid}{when})"
+    return (f"this project is already open in {who}{detail}; stop it before "
+            f"opening it here")
+
+
+class ProjectLock:
+    """An acquired lock; keep it (and its fd, inherited by the sandbox) alive
+    for as long as the project is open, then release()."""
+
+    def __init__(self, path, fd, info):
+        self.path = path
+        self.fd = fd
+        self.info = info
+
+    def sandbox_fd(self):
+        """The fd to pass to `bwrap --sync-fd`, so the sandbox holds the lock.
+        Clearing close-on-exec lets it survive octui.py's exec into bwrap."""
+        os.set_inheritable(self.fd, True)
+        return self.fd
+
+    def release(self):
+        if self.fd < 0:
+            return
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+        self.fd = -1
+
+    def __del__(self):
+        # Safety net: a dropped lock must not keep the project locked for the
+        # rest of the process's life. (The sandbox holds its own fd copy, so
+        # this only drops the launcher's reference.)
+        try:
+            self.release()
+        except Exception:  # noqa: BLE001 - never raise from __del__
+            pass
+
+
+def read_lock(private):
+    """The holder's recorded info, or None. This is for the error message only;
+    whether the lock is actually held is decided by flock, not by this file."""
+    path = Path(private) / LOCK_FILE
+    if path.is_symlink():
+        return None
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def acquire_lock(private, mode):
+    """Take the project's lock for `mode`, or raise OcError naming the holder.
+
+    The lock file is created once and never unlinked, so the flock always
+    refers to the same inode."""
+    private = Path(private)
+    if private.is_symlink():
+        raise OcError(f"private storage must not be a symlink: {private}")
+    path = private / LOCK_FILE
+    if path.is_symlink():
+        raise OcError(f"lock file must not be a symlink: {path}")
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    except OSError as exc:
+        raise OcError(f"cannot create lock file {path}: {exc.strerror or exc}")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        holder = read_lock(private)
+        os.close(fd)
+        raise OcError(lock_holder_message(holder))
+    info = {"pid": os.getpid(), "mode": mode, "since": int(time.time())}
+    try:
+        os.ftruncate(fd, 0)
+        os.write(fd, (json.dumps(info) + "\n").encode())
+    except OSError:
+        pass
+    return ProjectLock(path, fd, info)
+
+
+def lock_status(private):
+    """The holder's info if the project is currently locked by someone, else
+    None. Uses flock, so a lock left behind by a dead process reads as free."""
+    path = Path(private) / LOCK_FILE
+    if not path.exists() or path.is_symlink():
+        return None
+    try:
+        fd = os.open(path, os.O_RDWR)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return read_lock(private) or {}
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return None
+    finally:
+        os.close(fd)
+
+
 # -------------------------------------------------------------------- fence
 
 
 # The outer bwrap gives Fence an empty, private /tmp. With `fence -p`, Fence
 # would otherwise mount the host's real /tmp into the sandbox (see the design
 # notes); keep the wrapper for the TUI too, for consistency and defence in
-# depth. Do not remove it.
-BWRAP_PREFIX = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp"]
+# depth. Do not remove it. `sync_fd` is the project lock's fd: bwrap keeps it
+# open for the sandbox's lifetime, holding the lock for exactly that long.
+def sandbox_prefix(sync_fd=None):
+    cmd = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp"]
+    if sync_fd is not None:
+        cmd += ["--sync-fd", str(sync_fd)]
+    return cmd
 
 
 def sandbox_env(private, password=None):
@@ -216,17 +355,17 @@ def sandbox_env(private, password=None):
     return env
 
 
-def server_command(port):
-    return BWRAP_PREFIX + [
+def server_command(port, sync_fd=None):
+    return sandbox_prefix(sync_fd) + [
         "fence", "-p", str(port), "--", "opencode", "serve",
         "--hostname", "127.0.0.1", "--port", str(port),
     ]
 
 
-def tui_command():
+def tui_command(sync_fd=None):
     # --standalone runs the TUI with a private server, so one terminal is one
     # project: no shared background service, no per-user session database.
-    return BWRAP_PREFIX + ["fence", "--", "opencode", "--standalone"]
+    return sandbox_prefix(sync_fd) + ["fence", "--", "opencode", "--standalone"]
 
 
 # ------------------------------------------------------------------- policy

@@ -214,6 +214,7 @@ class Run:
         self.state = "starting"  # starting, running, stopped, failed
         self.error = None
         self.stopping = False
+        self.project_lock = None  # occommon.ProjectLock, held while running
 
 
 def terminate(proc):
@@ -244,6 +245,10 @@ class Manager:
             run = self.runs.get(project["id"])
             state = run.state if run else "stopped"
             error = run.error if run else None
+            active = bool(run and run.state in ("starting", "running"))
+        # If we are not the one running it, report a lock held by another tool
+        # (a terminal session, or ocdash.py / ocweb.py in another process).
+        in_use = None if active else occommon.lock_status(path / PRIVATE_NAME)
         return {
             "id": project["id"],
             "name": path.name or str(path),
@@ -252,6 +257,7 @@ class Manager:
             "exists": path.is_dir(),
             "state": state,
             "error": error,
+            "in_use": in_use,
         }
 
     def start(self, project):
@@ -266,8 +272,15 @@ class Manager:
                 if not shutil.which(binary):
                     raise UserError(f"{binary} not found in PATH")
             private = occommon.ensure_private(path)
+            # One project, one OpenCode instance: this also catches the TUI
+            # (octui.py), which has no port. Held until the run ends.
+            try:
+                project_lock = occommon.acquire_lock(private, "server")
+            except OcError as exc:
+                raise UserError(str(exc))
             port = project["port"]
             if occommon.listening(port):
+                project_lock.release()
                 raise UserError(
                     f"port {port} is already in use (a leftover server of this project?)")
             password = secrets.token_hex(24)
@@ -281,18 +294,22 @@ class Manager:
             # private /tmp instead, whatever Fence does with it. Do not add
             # --die-with-parent here: servers are started from short-lived
             # request threads, and the signal is tied to the forking thread.
+            # pass_fds keeps the lock fd open in the sandbox, which holds the
+            # lock (via `bwrap --sync-fd`) for the server's lifetime.
             env = occommon.sandbox_env(private, password)
-            cmd = occommon.server_command(port)
+            cmd = occommon.server_command(port, project_lock.sandbox_fd())
             LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
                 with open(LOG_DIR / f"{project['id']}.log", "wb") as log:
                     proc = subprocess.Popen(
                         cmd, cwd=path, env=env, stdin=subprocess.DEVNULL,
                         stdout=log, stderr=subprocess.STDOUT,
-                        start_new_session=True)
+                        start_new_session=True, pass_fds=(project_lock.fd,))
             except OSError as exc:
+                project_lock.release()
                 raise UserError(f"could not start Fence: {exc}")
             run = Run(proc, password)
+            run.project_lock = project_lock
             self.runs[project["id"]] = run
         threading.Thread(target=self._watch, args=(project, run), daemon=True).start()
 
@@ -322,6 +339,8 @@ class Manager:
             else:
                 run.state = "failed"
                 run.error = run.error or f"server exited with code {code}"
+        if run.project_lock is not None:
+            run.project_lock.release()
 
     def access(self, project):
         """Login link and credentials of a running server (current run only)."""
@@ -345,6 +364,8 @@ class Manager:
         terminate(run.proc)
         with self.lock:
             run.state = "stopped"
+        if run.project_lock is not None:
+            run.project_lock.release()
 
     def stop_all(self):
         with self.lock:
@@ -359,6 +380,8 @@ class Manager:
                     pass
         for run in runs:
             terminate(run.proc)
+            if run.project_lock is not None:
+                run.project_lock.release()
 
 
 # ------------------------------------------------------------ application
@@ -893,10 +916,14 @@ function render(state) {
       : p.policy === "foreign" ? " · config: unmanaged fence.json"
       : p.policy === "local" ? " · custom config"
       : "";
+    const lockWhat = p.in_use
+      ? (p.in_use.mode === "tui" ? "a terminal session (octui.py)" : "another server")
+      : "";
+    const lockNote = p.in_use ? " · in use by " + lockWhat : "";
     const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
-      : p.state) + polNote;
+      : p.state) + polNote + lockNote;
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
     list.append(el("li", {},
@@ -905,7 +932,9 @@ function render(state) {
         el("div", { class: "path" }, p.path),
         el("div", { class: "state " + cls }, label)),
       el("div", { class: "actions" },
-        el("a", { class: "btn primary", href: "/open/" + p.id, target: "_blank", rel: "noopener", title: "Open the project in a new tab, starting its server if it is not running" }, "Open"),
+        (p.in_use
+          ? el("button", { class: "btn primary", disabled: true, title: "This project is already open in " + lockWhat }, "Open")
+          : el("a", { class: "btn primary", href: "/open/" + p.id, target: "_blank", rel: "noopener", title: "Open the project in a new tab, starting its server if it is not running" }, "Open")),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
         el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),

@@ -78,19 +78,29 @@ def main():
     if args.init:
         print(f"Initialized project storage: {private}", flush=True)
 
+    # One project, one OpenCode instance: this also catches a browser server
+    # (ocdash.py / ocweb.py) that has the project open. The kernel releases the
+    # lock when the sandbox exits, so there is no stale lock to clear.
+    try:
+        lock = occommon.acquire_lock(private, "tui")
+    except OcError as exc:
+        parser.error(str(exc))
+
     env = occommon.sandbox_env(private)
-    cmd = occommon.tui_command()
+    cmd = occommon.tui_command(lock.sandbox_fd())
     print(f"Project: {project}", flush=True)
     print(f"Storage: {private}", flush=True)
     print(f"Starting: {' '.join(cmd)}", flush=True)
 
     # Replace this process with the sandbox so the TUI owns the terminal:
     # Ctrl+C, resizing and the exit status pass through untouched. Do NOT use a
-    # new session here (unlike the server launchers).
+    # new session here (unlike the server launchers). The lock fd is inherited
+    # and kept open by `bwrap --sync-fd`, so the lock lasts as long as the TUI.
     os.chdir(project)
     try:
         os.execvpe(cmd[0], cmd, env)
     except OSError as exc:
+        lock.release()
         print(f"Could not start Fence: {exc}", file=sys.stderr)
         return 1
 

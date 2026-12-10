@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A per-project lock, so `ocdash.py`, `ocweb.py` and `octui.py` cannot open the
+  same project's data at once. It is an advisory `flock(2)` on
+  `<project>/.opencode-local/lock`, kept for the sandbox's lifetime via
+  `bwrap --sync-fd`; the kernel releases it when the holder exits, so a crash
+  never leaves a stale lock. The dashboard reports which project is in use and
+  disables its Open button.
 - `octui.py`: a single-project launcher for OpenCode's terminal interface
   (TUI). Runs `fence -- opencode --standalone` with the same per-project storage
   as the browser launchers, so one terminal is one project and no shared
