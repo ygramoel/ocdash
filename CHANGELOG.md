@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
 ### Added
 
 - A per-project lock, so `ocdash.py`, `ocweb.py` and `octui.py` cannot open the
@@ -59,5 +61,6 @@ Initial public release.
 - Example `fence.jsonc` and `opencode.jsonc` under `examples/`.
 - `docs/`: an introduction, a per-project configuration guide, and design notes.
 
-[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.1.0
