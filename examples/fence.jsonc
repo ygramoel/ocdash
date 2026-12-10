@@ -18,7 +18,26 @@
     // Read-only paths the agent needs to run OpenCode itself.
     "allowRead": [
       "~/.opencode",        // opencode CLI installation
-      "~/.config/opencode"  // opencode shared config (provider setup)
+      "~/.config/opencode", // opencode shared config (provider setup)
+
+      // Terminal editors. The TUI's /editor action (Ctrl+X, then E) runs
+      // $EDITOR/$VISUAL inside the sandbox, so Fence - not OpenCode's
+      // permissions - decides what the editor may read. Uncomment only the
+      // editors you use. Do NOT allow all of ~/.config: it also holds
+      // credentials (gh, gcloud, pip, ...). GUI editors need a display and do
+      // not work in the TUI.
+      //
+      // Editor *data* dirs (~/.local/share/<editor>) are redirected inside the
+      // sandbox (XDG_DATA_HOME points into the project), so they matter only
+      // for editors that ignore XDG, like vim and emacs.
+      // "~/.config/nvim",
+      // "~/.config/helix",
+      // "~/.config/micro",
+      // "~/.config/kak",
+      // "~/.config/emacs",
+      // "~/.vim",
+      // "~/.vimrc",
+      // "~/.emacs.d"
     ],
     // The only writable location is the project itself.
     "allowWrite": [

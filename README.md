@@ -193,6 +193,13 @@ octui.py            # after --init (either launcher); run octui.py --init if nee
   that project's sessions and settings.
 - It needs an interactive terminal, and supports the same `--allow-read` /
   `--allow-write` / `--allow-domain` flags as `ocweb.py`.
+- Opening your editor (**Ctrl+X** then **E**, or `/editor`) runs `$EDITOR` /
+  `$VISUAL` **inside the sandbox**, so make sure the variable is exported. Fence
+  — not OpenCode's `permissions` — decides what the editor can read, so to use
+  your own editor config, allow its paths read-only in your Fence policy (see
+  the commented block in [`examples/fence.jsonc`](examples/fence.jsonc)).
+  `/editor` edits the prompt; use shell mode or the agent's `edit` tool to
+  change files.
 - A project can be open in only one of the three places at a time. `octui.py`,
   `ocweb.py` and the dashboard take a per-project lock and refuse, naming the
   tool that already has it, if it is open elsewhere. The kernel releases the

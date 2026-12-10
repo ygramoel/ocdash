@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `ocdash.py` and `ocweb.py` now import their shared storage, environment,
   sandbox-command and policy helpers from `occommon.py`. No behaviour change.
+- Documented how to let the TUI's `/editor` action use a terminal editor's own
+  config: add the editor's paths read-only to the Fence policy (see the
+  commented block in `examples/fence.jsonc`). OpenCode's `permissions` are not
+  involved; the editor runs inside the sandbox, so Fence is the gate.
 
 ## [0.1.0] - 2026-12-08
 
