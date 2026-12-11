@@ -64,6 +64,11 @@ created there, because Fence's Landlock layer denies the `/proc/self/uid_map`
 write it needs and its seccomp filter denies `mount`. See `tests/README.md` for
 the two layers and what each covers.
 
+CI (`.github/workflows/tests.yml`) runs the fast layer on every push, and can be
+run on demand from the repository's Actions tab. The smoke layer is not run
+there — it needs the real Fence and a sandbox — so run it locally when you change
+the sandbox launch.
+
 ## Pull requests
 
 1. Fork the repository and branch off `main`.

@@ -1,5 +1,7 @@
 # ocdash
 
+[![tests](https://github.com/ygramoel/ocdash/actions/workflows/tests.yml/badge.svg)](https://github.com/ygramoel/ocdash/actions/workflows/tests.yml)
+
 **Run AI coding agents on your own machine — one sandboxed server per project, with local-only data and no shared history between projects.**
 
 ocdash is a small, standard-library-only Python tool that starts
