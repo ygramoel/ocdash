@@ -1,0 +1,37 @@
+#!/usr/bin/env python3
+"""Test double for fence.
+
+``ocdash.py``'s Verify action runs ``fence config show`` in the project
+directory and parses the JSON on stdout; this stub answers that so the code
+path can be tested without the real Fence. Every other invocation is recorded
+and exits 0.
+
+Environment:
+    OCDASH_TEST_STUB_LOG   file to append one JSON record per invocation
+"""
+
+import json
+import os
+import sys
+
+
+def _record():
+    path = os.environ.get("OCDASH_TEST_STUB_LOG")
+    if not path:
+        return
+    entry = {"kind": "fence", "argv": sys.argv[1:], "cwd": os.getcwd()}
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+_record()
+
+if sys.argv[1:3] == ["config", "show"]:
+    print("project config: fence.json", file=sys.stderr)
+    print(json.dumps({
+        "filesystem": {"defaultDenyRead": True, "allowWrite": ["."]},
+        "network": {"allowedDomains": ["example.com"]},
+    }))
+    sys.exit(0)
+
+sys.exit(0)

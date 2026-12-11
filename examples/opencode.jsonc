@@ -8,6 +8,13 @@
 
   // Default permissions, applied after built-in defaults and before
   // agent-specific permissions.
+  //
+  // ocdash writes a per-project opencode.json derived from that project's
+  // Fence policy (for a folder shared with a few projects, an extra domain,
+  // ...). A project's rules are merged with these; for the path or URL they
+  // name they win, so a project allow overrides the blanket "deny"/"ask" rules
+  // below. A hand-written <project>/opencode.jsonc is preferred over
+  // opencode.json, as fence.jsonc is over fence.json.
   "permissions": [
     { "action": "external_directory", "resource": "*", "effect": "deny" },
     { "action": "read", "resource": "*", "effect": "allow" },

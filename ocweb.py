@@ -4,8 +4,8 @@
 First use: ocweb.py --init [PROJECT]
 Later:     ocweb.py [PROJECT]
 
-Per-project access, written to <project>/fence.json (on top of the shared
-Fence config):
+Per-project access, written to <project>/fence.json and the derived
+<project>/opencode.json (on top of the shared Fence and OpenCode config):
     ocweb.py --init --allow-read ~/shared --allow-domain docs.example.com [PROJECT]
 
 The launcher uses Fence's own configuration discovery. It never launches
@@ -41,7 +41,7 @@ def main():
                         help="do not open a browser; print the login URL instead")
     parser.add_argument("-r", "--allow-read", action="append", metavar="PATH",
                         help="let this project read PATH (repeatable); written to "
-                             "the project's fence.json")
+                             "the project's fence.json and opencode.json")
     parser.add_argument("-w", "--allow-write", action="append", metavar="PATH",
                         help="let this project write to PATH (repeatable)")
     parser.add_argument("-d", "--allow-domain", action="append", metavar="DOMAIN",
@@ -107,7 +107,7 @@ def main():
                                              args.allow_domain)
         except PolicyError as exc:
             parser.error(str(exc))
-        print(f"Updated {project / POLICY_FILE}: "
+        print(f"Updated {project / POLICY_FILE} and {project / occommon.OPENCODE_FILE}: "
               f"{len(entries['allowRead'])} read folder(s), "
               f"{len(entries['allowWrite'])} write folder(s), "
               f"{len(entries['allowedDomains'])} domain(s)", flush=True)

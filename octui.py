@@ -4,8 +4,8 @@
 First use: octui.py --init [PROJECT]
 Later:     octui.py [PROJECT]
 
-Per-project access, written to <project>/fence.json (on top of the shared
-Fence config):
+Per-project access, written to <project>/fence.json and the derived
+<project>/opencode.json (on top of the shared Fence and OpenCode config):
     octui.py --init --allow-read ~/shared --allow-domain docs.example.com [PROJECT]
 
 Like ocweb.py, this only ever launches OpenCode through Fence, keeps the
@@ -32,7 +32,7 @@ def main():
                         help="initialize the project if it has no private storage")
     parser.add_argument("-r", "--allow-read", action="append", metavar="PATH",
                         help="let this project read PATH (repeatable); written to "
-                             "the project's fence.json")
+                             "the project's fence.json and opencode.json")
     parser.add_argument("-w", "--allow-write", action="append", metavar="PATH",
                         help="let this project write to PATH (repeatable)")
     parser.add_argument("-d", "--allow-domain", action="append", metavar="DOMAIN",
@@ -66,7 +66,7 @@ def main():
                                              args.allow_write, args.allow_domain)
         except OcError as exc:
             parser.error(str(exc))
-        print(f"Updated {project / POLICY_FILE}: "
+        print(f"Updated {project / POLICY_FILE} and {project / occommon.OPENCODE_FILE}: "
               f"{len(entries['allowRead'])} read folder(s), "
               f"{len(entries['allowWrite'])} write folder(s), "
               f"{len(entries['allowedDomains'])} domain(s)", flush=True)

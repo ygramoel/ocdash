@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Per-project OpenCode permissions: a project with extra access now also gets a
+  derived `<project>/opencode.json` (an `external_directory` allow per folder,
+  an `edit` allow per write folder, a `webfetch` allow per domain). OpenCode's
+  own permission layer gates the agent's `read`/`edit` tools before Fence is
+  consulted, so without it a folder Fence allowed was still refused. The file is
+  strict JSON, rewritten only when it is one ocdash created, and it steps aside
+  for a hand-written `opencode.jsonc` (which OpenCode prefers, as Fence prefers
+  `fence.jsonc`). The dashboard's Config dialog, `ocweb.py` and `octui.py` write
+  it from the same entries as `fence.json`, and the Verify view shows it.
+- An automated test suite (`tests/`): unit tests for the shared helpers and the
+  dashboard, stub-based launcher tests that run anywhere (including inside
+  ocdash), and host-only end-to-end tests that launch the real `bwrap`/`fence`
+  sandbox with a stub `opencode`. Run it with `tests/run_tests.sh` (fast) and
+  `tests/run_smoke.sh` (end-to-end).
+
+### Changed
+
+- Corrected the per-project guide's account of how OpenCode combines a project's
+  `permissions` with the shared config. Measured on OpenCode 2.3.0: they are
+  merged (the shared rules stay in force), and a project rule wins for the path
+  it names, so the exception belongs in the project file rather than the global
+  one. Also documented `opencode reload`, which applies the OpenCode half of a
+  change without restarting the project.
+- Documented Fence's silently-added read-only paths — the system paths and the
+  user-tooling directories (`~/bin`, `~/.nvm`, `~/.local/bin`, ...) that are
+  readable without appearing in the policy — in `examples/fence.jsonc` and the
+  design notes, with commented `denyRead` opt-outs.
+
 ## [0.2.0] - 2026-12-10
 
 ### Added

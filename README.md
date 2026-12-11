@@ -189,17 +189,20 @@ octui.py            # after --init (either launcher); run octui.py --init if nee
   terminal is one project, with no shared background service and no per-user
   session database.
 - It uses the same `<project>/.opencode-local/` storage and the same
-  `<project>/fence.json` policy, so the browser and terminal interfaces share
-  that project's sessions and settings.
+  `<project>/fence.json` policy (with the derived `<project>/opencode.json`), so
+  the browser and terminal interfaces share that project's sessions and settings.
 - It needs an interactive terminal, and supports the same `--allow-read` /
   `--allow-write` / `--allow-domain` flags as `ocweb.py`.
 - Opening your editor (**Ctrl+X** then **E**, or `/editor`) runs `$EDITOR` /
-  `$VISUAL` **inside the sandbox**, so make sure the variable is exported. Fence
-  — not OpenCode's `permissions` — decides what the editor can read, so to use
-  your own editor config, allow its paths read-only in your Fence policy (see
-  the commented block in [`examples/fence.jsonc`](examples/fence.jsonc)).
-  `/editor` edits the prompt; use shell mode or the agent's `edit` tool to
-  change files.
+  `$VISUAL` **inside the sandbox**, so make sure the variable is exported. The
+  editor is a subprocess, so it runs below OpenCode's permission layer and Fence
+  decides what it can read; to use your own editor config, allow its paths
+  read-only in your Fence policy (see the commented block in
+  [`examples/fence.jsonc`](examples/fence.jsonc)). `/editor` edits the prompt;
+  use shell mode or the agent's `edit` tool to change files. The agent's **own**
+  `read`/`edit` tools are different — those ask OpenCode's `permissions` first,
+  which is why a project with extra access also gets an `opencode.json` (see
+  [per-project configuration](docs/per-project-config.md)).
 - A project can be open in only one of the three places at a time. `octui.py`,
   `ocweb.py` and the dashboard take a per-project lock and refuse, naming the
   tool that already has it, if it is open elsewhere. The kernel releases the
@@ -239,7 +242,9 @@ A single project can add extra folders (for example, a data folder shared with a
 few projects) or extra web domains without touching the shared config. From the
 dashboard, use the **Config** button (and **Verify** to see the resolved policy);
 from the command line, use `ocweb.py --allow-read`, `--allow-write` and
-`--allow-domain`. See [`docs/per-project-config.md`](docs/per-project-config.md).
+`--allow-domain`. This writes `<project>/fence.json` for Fence and a derived
+`<project>/opencode.json` for OpenCode's own permission layer. See
+[`docs/per-project-config.md`](docs/per-project-config.md).
 
 ### Keep the private data out of Git and file sync
 
@@ -285,6 +290,7 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
 ~/.local/state/ocweb/logs/      one log per project server
 <project>/.opencode-local/      per-project data (git-ignored)
 <project>/fence.json            per-project extra access, when configured
+<project>/opencode.json         OpenCode permissions derived from fence.json
 ```
 
 ## Troubleshooting

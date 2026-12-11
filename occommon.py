@@ -27,6 +27,9 @@ USERNAME = "opencode"
 POLICY_FILE = "fence.json"
 POLICY_JSONC = "fence.jsonc"
 POLICY_BASE = "@base"
+OPENCODE_FILE = "opencode.json"
+OPENCODE_JSONC = "opencode.jsonc"
+OPENCODE_SCHEMA = "https://opencode.ai/config.json"
 # A hostname, optionally with a leading wildcard label, or a plain label.
 DOMAIN_RE = re.compile(
     r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*$")
@@ -449,6 +452,151 @@ def write_policy(project, entries):
     write_private_file(path, json.dumps(document, indent=2) + "\n")
 
 
+# OpenCode keeps its own permission layer on top of the sandbox. A folder Fence
+# allows is still refused by OpenCode unless its `permissions` agree: the Fence
+# plugin only inspects the shell tool, and Fence's own filesystem layer sits
+# below OpenCode, so the read/edit tools ask OpenCode first. The project
+# therefore also gets an OpenCode policy derived from the same entries:
+#
+#     read folder  -> external_directory allow
+#     write folder -> external_directory allow and edit allow
+#     web domain   -> webfetch allow
+#
+# The `read` action itself is left to the shared config (whose default is
+# `* allow`); only the path needs opening here. A shared config that denied
+# `read` for everything would need the read allows added.
+#
+# A project's rules are combined with the shared config's, not substituted for
+# them, and they win for the paths they name (verified on OpenCode 2.3.0: the
+# shared `external_directory: * deny` loses to a project allow). The file is
+# strict JSON so it can be rewritten safely, and OpenCode prefers a hand-written
+# `opencode.jsonc` over it -- exactly as Fence prefers `fence.jsonc` over
+# `fence.json` -- so its presence means "leave the OpenCode config to the user".
+OPENCODE_ACTIONS = ("external_directory", "read", "edit", "webfetch")
+
+
+def _managed_opencode(data):
+    """True if `data` is a project OpenCode policy file written by this tool. We
+    only rewrite files we recognise, so a hand-written opencode.json survives."""
+    if not isinstance(data, dict) or set(data) - {"$schema", "permissions"}:
+        return False
+    if data.get("$schema") != OPENCODE_SCHEMA:
+        return False
+    permissions = data.get("permissions")
+    if not isinstance(permissions, list):
+        return False
+    for rule in permissions:
+        if not isinstance(rule, dict) or set(rule) != {"action", "resource", "effect"}:
+            return False
+        if rule["action"] not in OPENCODE_ACTIONS:
+            return False
+        if rule["effect"] not in ("allow", "deny", "ask"):
+            return False
+        if not isinstance(rule["resource"], str):
+            return False
+    return True
+
+
+def opencode_status(project):
+    """One of:
+      absent   - no project OpenCode policy file
+      local    - our managed opencode.json
+      shadowed - an opencode.jsonc exists, which OpenCode prefers over opencode.json
+      foreign  - an opencode.json exists that we did not write, or cannot parse
+    """
+    if (project / OPENCODE_JSONC).exists():
+        return "shadowed"
+    path = project / OPENCODE_FILE
+    if not path.exists():
+        return "absent"
+    if path.is_symlink():
+        return "foreign"
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return "foreign"
+    return "local" if _managed_opencode(data) else "foreign"
+
+
+def _opencode_folder_rules(folder, write):
+    rules = [
+        {"action": "external_directory", "resource": folder, "effect": "allow"},
+        {"action": "external_directory", "resource": str(Path(folder) / "**"),
+         "effect": "allow"},
+    ]
+    if write:
+        # Fence's allowWrite already implies read; OpenCode needs the edit
+        # action allowed too, since the shared config leaves it at "ask".
+        rules += [
+            {"action": "edit", "resource": folder, "effect": "allow"},
+            {"action": "edit", "resource": str(Path(folder) / "**"), "effect": "allow"},
+        ]
+    return rules
+
+
+def opencode_permissions(entries):
+    """The OpenCode permission rules for a project's policy entries."""
+    rules = []
+    for folder in entries["allowRead"]:
+        rules.extend(_opencode_folder_rules(folder, write=False))
+    for folder in entries["allowWrite"]:
+        rules.extend(_opencode_folder_rules(folder, write=True))
+    for domain in entries["allowedDomains"]:
+        rules.append({"action": "webfetch", "resource": f"https://{domain}/*",
+                      "effect": "allow"})
+    return rules
+
+
+def write_opencode_policy(project, entries):
+    """Write (or remove) the project's derived OpenCode policy file. Only ever
+    rewrites a file this tool created; if a hand-written opencode.jsonc exists,
+    which OpenCode prefers, nothing is written."""
+    status = opencode_status(project)
+    if status == "shadowed":
+        raise PolicyError(
+            f"{OPENCODE_JSONC} exists in this project and takes precedence over "
+            f"{OPENCODE_FILE}; edit that file instead")
+    if status == "foreign":
+        raise PolicyError(
+            f"{OPENCODE_FILE} exists but was not written by this tool; edit it by hand")
+    path = project / OPENCODE_FILE
+    if path.is_symlink():
+        raise PolicyError(f"{path} must not be a symlink")
+    rules = opencode_permissions(entries)
+    if not rules:
+        # No extra access: leave no file behind, so OpenCode falls back to the
+        # shared config alone.
+        if path.exists():
+            path.unlink()
+        return
+    document = {"$schema": OPENCODE_SCHEMA, "permissions": rules}
+    write_private_file(path, json.dumps(document, indent=2) + "\n")
+
+
+def apply_policy(project, entries):
+    """Write both project policy files: Fence's fence.json and the OpenCode
+    permissions derived from it. Both targets are checked before either is
+    written, so a refusal leaves both untouched."""
+    # A dangling symlink reads as "absent" to the status helpers below (their
+    # existence tests follow the link), so reject both symlinks up front;
+    # otherwise fence.json would be written before opencode.json is refused.
+    for name in (POLICY_FILE, OPENCODE_FILE):
+        path = project / name
+        if path.is_symlink():
+            raise PolicyError(f"{path} must not be a symlink")
+    checks = ((read_policy(project)[0], POLICY_FILE, POLICY_JSONC),
+              (opencode_status(project), OPENCODE_FILE, OPENCODE_JSONC))
+    for status, name, preferred in checks:
+        if status == "shadowed":
+            raise PolicyError(f"{preferred} exists in this project and takes "
+                              f"precedence over {name}; edit that file instead")
+        if status == "foreign":
+            raise PolicyError(f"{name} exists but was not written by this tool; "
+                              f"edit it by hand")
+    write_policy(project, entries)
+    write_opencode_policy(project, entries)
+
+
 def policy_folder(raw):
     if not isinstance(raw, str) or not raw.strip():
         raise PolicyError("a folder path is required")
@@ -496,5 +644,5 @@ def update_policy(project, allow_read, allow_write, allow_domains):
     _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
     _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
     _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
-    write_policy(project, entries)
+    apply_policy(project, entries)
     return entries

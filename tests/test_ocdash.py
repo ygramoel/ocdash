@@ -1,0 +1,268 @@
+"""Unit tests for ocdash: helpers, the store, the config loader, App routes and
+the HTTP layer.
+
+An isolated dashboard CONFIG_DIR/LOG_DIR is used throughout, so nothing here
+touches a real ``~/.config/ocweb``. These run anywhere, including inside an
+ocdash sandbox (the HTTP tests bind loopback, which needs no namespaces).
+"""
+
+import http.client
+import json
+import os
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests import support  # noqa: F401  (puts the repository root on sys.path)
+import occommon
+import ocdash
+
+
+class HelperTests(unittest.TestCase):
+    def test_in_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "r"
+            root.mkdir()
+            (root / "child").mkdir()
+            (root / ".hidden").mkdir()
+            root = root.resolve()
+            self.assertTrue(ocdash.in_roots(root, [root]))
+            self.assertTrue(ocdash.in_roots((root / "child").resolve(), [root]))
+            self.assertFalse(ocdash.in_roots((root / ".hidden").resolve(), [root]))
+            self.assertFalse(ocdash.in_roots(root.parent, [root]))
+
+    def test_project_id_is_stable_and_short(self):
+        self.assertEqual(ocdash.project_id("/some/path"), ocdash.project_id("/some/path"))
+        self.assertEqual(len(ocdash.project_id("/some/path")), 12)
+        self.assertNotEqual(ocdash.project_id("/a"), ocdash.project_id("/b"))
+
+    def test_new_port_gives_up_when_nothing_is_free(self):
+        taken = set(range(*ocdash.PROJECT_PORT_RANGE))
+        with self.assertRaises(ocdash.UserError):
+            ocdash.new_port(taken)
+
+
+class CaseWithConfig(unittest.TestCase):
+    """A test case with an isolated dashboard CONFIG_DIR and LOG_DIR."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.config_dir = self.base / "config"
+        self.config_dir.mkdir()
+        self._patchers = []
+        self._patch("CONFIG_DIR", self.config_dir)
+        self._patch("LOG_DIR", self.base / "logs")
+        self.roots = [self.base / "work"]
+        self.roots[0].mkdir()
+        self.app = ocdash.App({"port": support.free_port(), "roots": self.roots},
+                              "secret")
+
+    def tearDown(self):
+        for patcher in self._patchers:
+            patcher.stop()
+        self.tmp.cleanup()
+
+    def _patch(self, name, value):
+        patcher = mock.patch.object(ocdash, name, value)
+        patcher.start()
+        self._patchers.append(patcher)
+
+    def make_dir(self, name):
+        directory = self.base / "work" / name
+        directory.mkdir()
+        return directory
+
+
+class StoreTests(CaseWithConfig):
+    def test_add_persist_and_reload(self):
+        path = self.config_dir / "projects.json"
+        store = ocdash.Store(path)
+        project = {"id": "a" * 12, "path": "/p", "port": 1234}
+        store.add(project)
+        self.assertEqual(json.loads(path.read_text()), [project])
+        self.assertEqual(ocdash.Store(path).projects, [project])
+        store.remove("a" * 12)
+        self.assertEqual(json.loads(path.read_text()), [])
+
+    def test_legacy_password_field_is_dropped(self):
+        path = self.config_dir / "projects.json"
+        path.write_text(json.dumps([{"id": "a" * 12, "path": "/p", "port": 1,
+                                     "password": "old"}]))
+        ocdash.Store(path)
+        self.assertNotIn("password", json.loads(path.read_text())[0])
+
+
+class ConfigTests(CaseWithConfig):
+    def test_missing_config_writes_a_default(self):
+        data = ocdash.load_config()
+        self.assertTrue((self.config_dir / "config.json").exists())
+        self.assertTrue(data["roots"])
+
+    def test_invalid_port_stops(self):
+        (self.config_dir / "config.json").write_text(
+            json.dumps({"port": 0, "roots": [str(self.roots[0])]}))
+        with self.assertRaises(SystemExit):
+            ocdash.load_config()
+
+    def test_missing_roots_are_ignored(self):
+        (self.config_dir / "config.json").write_text(json.dumps(
+            {"port": 8750, "roots": [str(self.roots[0]), "/no/such/dir"]}))
+        data = ocdash.load_config()
+        self.assertEqual(data["roots"], [self.roots[0].resolve()])
+
+    def test_no_usable_roots_stops(self):
+        (self.config_dir / "config.json").write_text(
+            json.dumps({"port": 8750, "roots": ["/no/such/dir"]}))
+        with self.assertRaises(SystemExit):
+            ocdash.load_config()
+
+
+class AppTests(CaseWithConfig):
+    def test_add_and_describe_a_project(self):
+        directory = self.make_dir("proj")
+        info = self.app.add_project(str(directory))
+        self.assertEqual(info["path"], str(directory.resolve()))
+        self.assertEqual(info["state"], "stopped")
+        self.assertTrue(info["exists"])
+        self.assertTrue((directory / ".opencode-local" / "port").exists())
+        state = self.app.state()
+        self.assertEqual(len(state["projects"]), 1)
+        self.assertEqual(state["roots"], [str(self.roots[0].resolve())])
+
+    def test_add_rejects_a_project_outside_the_roots(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        with self.assertRaises(ocdash.UserError):
+            self.app.add_project(str(outside))
+
+    def test_add_rejects_duplicates(self):
+        directory = self.make_dir("proj")
+        self.app.add_project(str(directory))
+        with self.assertRaises(ocdash.UserError):
+            self.app.add_project(str(directory))
+
+    def test_find_unknown_project(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.find("0" * 12)
+
+    def test_make_folder_and_browse(self):
+        directory = self.make_dir("proj")
+        (directory / ".hidden").mkdir()
+        (directory / "visible").mkdir()
+        self.app.make_folder(str(directory), "child")
+        names = {entry["name"] for entry in self.app.browse(str(directory))["entries"]}
+        self.assertEqual(names, {"child", "visible"})
+        with self.assertRaises(ocdash.UserError):
+            self.app.make_folder(str(directory), ".nope")
+
+    def test_policy_round_trip(self):
+        directory = self.make_dir("proj")
+        shared = self.make_dir("shared")
+        pid = self.app.add_project(str(directory))["id"]
+        result = self.app.set_policy(pid, {"allow_read": [str(shared)],
+                                           "allow_domains": ["Example.com"]})
+        self.assertEqual(result["allow_read"], [str(shared.resolve())])
+        self.assertEqual(result["allow_domains"], ["example.com"])
+        self.assertEqual(result["opencode"], "local")
+        self.assertEqual(self.app.policy(pid)["allow_read"], [str(shared.resolve())])
+        opencode = json.loads((directory / "opencode.json").read_text())
+        resources = {rule["resource"] for rule in opencode["permissions"]}
+        self.assertIn(str(shared.resolve()), resources)
+        self.assertIn("https://example.com/*", resources)
+
+    def test_policy_rejects_the_catch_all_domain(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        with self.assertRaises(occommon.OcError):
+            self.app.set_policy(pid, {"allow_domains": ["*"]})
+
+    def test_resolved_policy_uses_fence(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        with mock.patch.dict(os.environ, support.stub_path_env(), clear=True):
+            result = self.app.resolved_policy(pid)
+        self.assertIn("filesystem", result)
+        self.assertEqual(result["network"]["allowedDomains"], ["example.com"])
+
+    def test_log_tail_without_a_log_is_empty(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        self.assertEqual(self.app.log_tail(pid), {"log": ""})
+
+
+class HttpTests(CaseWithConfig):
+    def setUp(self):
+        super().setUp()
+        self.port = self.app.port
+        self.httpd = ocdash.ThreadingHTTPServer(("127.0.0.1", self.port),
+                                                ocdash.Handler)
+        self.httpd.app = self.app
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self._close)
+
+    def _close(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=5)
+
+    def raw(self, method, path, headers=None, body=None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        conn.putrequest(method, path, skip_host=True)
+        for key, value in {"Host": f"127.0.0.1:{self.port}",
+                           **(headers or {})}.items():
+            conn.putheader(key, value)
+        conn.endheaders(body)
+        response = conn.getresponse()
+        data = response.read()
+        response_headers = dict(response.getheaders())
+        conn.close()
+        return response.status, data, response_headers
+
+    def test_ping_sets_security_headers(self):
+        status, body, headers = self.raw("GET", "/api/ping")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"app": "ocweb-dashboard"})
+        self.assertEqual(headers.get("Cache-Control"), "no-store")
+        self.assertEqual(headers.get("X-Content-Type-Options"), "nosniff")
+
+    def test_index_is_html_with_a_csp(self):
+        status, body, headers = self.raw("GET", "/")
+        self.assertEqual(status, 200)
+        self.assertIn(b"<!doctype html>", body.lower())
+        self.assertIn("default-src 'none'",
+                      headers.get("Content-Security-Policy", ""))
+
+    def test_api_requires_a_token(self):
+        self.assertEqual(self.raw("GET", "/api/state")[0], 401)
+        self.assertEqual(self.raw(
+            "GET", "/api/state", {"Authorization": "Bearer secret"})[0], 200)
+
+    def test_unknown_path_is_404(self):
+        self.assertEqual(self.raw("GET", "/nope")[0], 404)
+
+    def test_wrong_host_is_403(self):
+        self.assertEqual(
+            self.raw("GET", "/api/ping", {"Host": "evil.example"})[0], 403)
+
+    def test_post_requires_json(self):
+        status, _, _ = self.raw(
+            "POST", "/api/projects",
+            {"Authorization": "Bearer secret", "Content-Type": "text/plain",
+             "Content-Length": "2"}, b"{}")
+        self.assertEqual(status, 415)
+
+    def test_oversized_body_is_413(self):
+        status, _, _ = self.raw(
+            "POST", "/api/projects",
+            {"Authorization": "Bearer secret",
+             "Content-Type": "application/json",
+             "Content-Length": str(ocdash.MAX_BODY + 1)})
+        self.assertEqual(status, 413)
+
+
+if __name__ == "__main__":
+    unittest.main()

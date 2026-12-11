@@ -19,10 +19,11 @@ You rarely need to edit anything by hand.
 
 - **Dashboard.** Every project has a **Config** button. It lists that project's
   extra read folders, write folders and web domains and lets you add or remove
-  them. **Verify** runs `fence config show` for the project and shows the
-  resolved `filesystem` and `network`, so you can see exactly what Fence will
-  apply. Changes apply when the project's server restarts: **Stop**, then
-  **Open**.
+  them. Saving writes two files: the Fence policy and the OpenCode permissions
+  derived from it (see below). **Verify** runs `fence config show` for the
+  project and shows the resolved `filesystem` and `network` plus the project's
+  `opencode.json`, so you can see exactly what will apply. Changes to the Fence
+  half apply when the project's server restarts: **Stop**, then **Open**.
 - **Command line.** `ocweb.py` (browser) and `octui.py` (terminal) take the same
   repeatable flags:
 
@@ -34,13 +35,15 @@ You rarely need to edit anything by hand.
 
   Later runs add to what is already there rather than replacing it.
 
-Both write the same file, `<project>/fence.json`, which begins with
-`"extends": "@base"` so your shared config is preserved. The tool only rewrites
-a file it created. If you prefer comments or full manual control, create a
-`fence.jsonc` instead: Fence prefers it, and then the tool leaves the project
-alone (the dashboard shows a warning when that happens). Neither the dashboard
-nor the command-line launchers (`ocweb.py`, `octui.py`) ever touch your shared
-`~/.config/fence/fence.jsonc`.
+Both write two files. `<project>/fence.json` begins with `"extends": "@base"` so
+your shared config is preserved. The tool only rewrites a file it created. If you
+prefer comments or full manual control, create a `fence.jsonc` instead: Fence
+prefers it, and then the tool leaves the project alone (the dashboard shows a
+warning when that happens). The same entries are also mirrored into OpenCode's
+own permission layer as `<project>/opencode.json`, described in the next section.
+Neither the dashboard nor the command-line launchers (`ocweb.py`, `octui.py`)
+ever touch your shared `~/.config/fence/fence.jsonc` or
+`~/.config/opencode/opencode.jsonc`.
 
 ## The `fence.json` file (manual editing)
 
@@ -109,48 +112,55 @@ fence config show | jq '.filesystem, .network'
 config to stdout. If `@base` did not find your user config, the chain says so;
 fix that before relying on the project file.
 
-## OpenCode: allow the same access at the application layer
+## OpenCode: the same access at the application layer
 
-Fence is the security boundary, but OpenCode has its own permission rules too.
-If OpenCode denies something that Fence would allow, the agent still cannot use
-it. Two actions matter for this:
+Fence is the security boundary, but OpenCode has its own permission rules too,
+and the agent's file tools (read, write, edit) go through them **before** Fence
+is consulted — Fence only sees the shell tool (through the Fence plugin) and the
+filesystem below OpenCode. A folder Fence allows is still refused unless
+OpenCode agrees. The dashboard and the `ocweb.py` / `octui.py`
+`--allow-read` / `--allow-write` / `--allow-domain` flags therefore write a
+second, derived file, `<project>/opencode.json`, from the same entries:
 
-- `external_directory` — any path outside the project. The example global config
-  denies `external_directory` for everything, so a shared folder must be allowed
-  here as well.
-- `webfetch` — the URL a fetch is made to.
+- a read folder becomes an `external_directory` allow,
+- a write folder becomes an `external_directory` allow and an `edit` allow
+  (the shared config leaves `edit` at `ask`),
+- a web domain becomes a `webfetch` allow.
 
-Add the rules to the project's own `opencode.jsonc` (OpenCode merges the project
-file over the global one; `.opencode/opencode.jsonc` works too):
+You do not normally write it by hand. If you prefer comments or full manual
+control, create `<project>/opencode.jsonc` instead: OpenCode prefers it over
+`opencode.json` — exactly as Fence prefers `fence.jsonc` over `fence.json` — and
+then the tool leaves that project's OpenCode config alone and the dashboard warns.
 
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "permissions": [
-    { "action": "external_directory", "resource": "~/shared/reference-data/*", "effect": "allow" },
-    { "action": "read", "resource": "~/shared/reference-data/*", "effect": "allow" },
-    { "action": "edit", "resource": "~/shared/scratch/*", "effect": "allow" },
+### How the two files combine
 
-    { "action": "webfetch", "resource": "https://docs.example.com/*", "effect": "allow" }
-  ]
-}
-```
+Verified on OpenCode 2.3.0:
 
-Permission rules are ordered and the **last matching rule wins**. Ordering
-between the global and project files is subtle: OpenCode appends global rules
-after lower-priority ones, so a global `deny` can override a project `allow`.
-Because the example global config permanently denies `external_directory`,
-allowing a folder may require the exception in the *global* file rather than the
-project one. Verify with a real read or fetch and adjust in whichever file wins.
-See <https://opencode.ai/docs/permissions/> for the full rules.
+- A project's `permissions` are **merged with** the shared config's, not
+  substituted for them: the shared rules stay in force.
+- A project rule **wins** for the path or URL it names. In particular it
+  overrides the shared `external_directory: * deny` (and the shared
+  `edit`/`webfetch` `ask`), so the exception belongs in the *project* file, not
+  the global one.
 
-(The `webfetch` resource is the full URL; a trailing `/*` covers that site's
-paths.)
+**This is behaviour, not a documented guarantee**: the public permissions
+documentation is unclear on it and does not match what was measured here. Treat
+it as something to re-verify after an OpenCode upgrade — the dashboard's
+**Verify** button shows the resolved Fence config *and* the project's
+`opencode.json` for exactly that reason.
+
+### Applying a change
+
+The Fence half is read when the sandbox starts, so **Stop**, then **Open** the
+project. The OpenCode half can be reloaded in place instead, without a restart:
+`opencode reload` (or `opencode reload --server <url>` for a running server).
+Because a folder or domain grant touches both halves, the restart is still the
+simple rule of thumb. See <https://opencode.ai/docs/permissions/> for the rules.
 
 ## Keeping project configs out of version control
 
 Project config files often contain personal paths such as `~/shared/...`, which
 other people do not need. If the project is shared, add `fence.json`,
-`fence.jsonc` and `opencode.jsonc` to its `.gitignore` (ocdash does not add them
-for you), or keep the personal parts in your shared config and let the project
-file hold only what is genuinely project-specific.
+`fence.jsonc`, `opencode.json` and `opencode.jsonc` to its `.gitignore` (ocdash
+does not add them for you), or keep the personal parts in your shared config and
+let the project file hold only what is genuinely project-specific.

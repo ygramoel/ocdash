@@ -49,10 +49,20 @@ At minimum, check that your changes compile:
 python3 -m py_compile ocdash.py ocweb.py octui.py occommon.py
 ```
 
-There is no automated test suite yet. When you change the dashboard, exercise the
-affected endpoint and the page in a browser. When you change the sandbox launch,
-run it against the real `fence` and `opencode` and confirm the agent still cannot
-read files outside its project.
+Run the automated tests:
+
+```sh
+tests/run_tests.sh    # fast; runs anywhere, including inside ocdash
+tests/run_smoke.sh    # end-to-end; needs real bwrap/fence, so run it outside ocdash
+```
+
+The fast layer covers the shared helpers, the dashboard and the launchers (the
+launchers run against stub sandbox tools, so no real sandbox is created). The
+smoke layer exercises the real `bwrap`/`fence` wrapping and skips itself
+automatically when the tests run inside a sandbox — a nested sandbox cannot be
+created there, because Fence's Landlock layer denies the `/proc/self/uid_map`
+write it needs and its seccomp filter denies `mount`. See `tests/README.md` for
+the two layers and what each covers.
 
 ## Pull requests
 

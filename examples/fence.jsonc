@@ -51,12 +51,44 @@
     "allowWrite": [
       "."
     ],
+    // Fence silently adds its own read-only paths on top of allowRead. With
+    // defaultDenyRead (above) these are readable even though they are not
+    // listed anywhere (Fence 0.1.67, GetDefaultReadablePaths):
+    //   - system: /bin /sbin /usr /lib /lib64 /etc /opt /run /usr/local
+    //     /nix /snap /proc /sys /dev /tmp
+    //   - user tooling: ~/.nvm ~/.fnm ~/.volta ~/.n ~/.pyenv ~/.local/pipx
+    //     ~/.rbenv ~/.rvm ~/.cargo/bin ~/.rustup ~/go/bin ~/.go
+    //     ~/.local/bin ~/bin ~/.bun/bin ~/.deno/bin
+    // Without defaultDenyRead, Fence instead mounts the *whole* filesystem
+    // read-only, so all of ~ is readable. strictDenyRead: true suppresses the
+    // defaults above entirely (only allowRead stays readable), but then you
+    // must also allow the system paths needed to run anything.
+    //
+    // denyRead is applied last and wins over everything, including a path you
+    // also put in allowRead. So it is how you hide a default path. Do NOT hide
+    // the directory that holds the `opencode` binary (`command -v opencode`):
+    // allowRead cannot bring it back once its parent is denied.
+    //
     // Defense in depth. Note: Fence 0.1.67 mounts the host /tmp into the
     // sandbox when a port is exposed with -p, which undoes deny rules under
     // /tmp. ocdash therefore wraps Fence in `bwrap --tmpfs /tmp`; keep that.
     "denyRead": [
+      // SSH agent, D-Bus, Docker socket and other live sockets under /run.
       "/run",
-      "/tmp/.X11-unix"
+      // X11 (defence in depth; ocdash also hides the host /tmp entirely).
+      "/tmp/.X11-unix",
+
+      // Optional: tighten the user-tooling directories Fence exposes read-only.
+      // Many hold only toolchains, but ~/bin often holds personal scripts.
+      // Uncomment the ones you do not need (keep any that hold `opencode`).
+      // "~/bin",
+      // "~/.nvm",
+      // "~/.local/bin",
+      // "~/.cargo/bin",
+      // "~/.rustup",
+      // "~/go/bin",
+      // "~/.pyenv",
+      // "~/.rbenv"
     ]
   },
 

@@ -410,6 +410,7 @@ class App:
         for project in projects:
             info = self.manager.info(project)
             info["policy"] = occommon.read_policy(Path(project["path"]))[0]
+            info["opencode"] = occommon.opencode_status(Path(project["path"]))
             infos.append(info)
         return {
             "projects": infos,
@@ -528,9 +529,11 @@ class App:
 
     def policy(self, pid):
         project = self.find(pid)
-        status, entries = occommon.read_policy(Path(project["path"]))
+        path = Path(project["path"])
+        status, entries = occommon.read_policy(path)
         return {
             "status": status,
+            "opencode": occommon.opencode_status(path),
             "allow_read": entries["allowRead"],
             "allow_write": entries["allowWrite"],
             "allow_domains": entries["allowedDomains"],
@@ -551,7 +554,7 @@ class App:
             value = occommon.policy_domain(item)
             if value not in entries["allowedDomains"]:
                 entries["allowedDomains"].append(value)
-        occommon.write_policy(Path(project["path"]), entries)
+        occommon.apply_policy(Path(project["path"]), entries)
         return self.policy(pid)
 
     def resolved_policy(self, pid):
@@ -576,7 +579,21 @@ class App:
             return result
         result["filesystem"] = data.get("filesystem", {})
         result["network"] = data.get("network", {})
+        result["opencode"] = self._opencode_document(project)
         return result
+
+    @staticmethod
+    def _opencode_document(project):
+        """The project's OpenCode policy file, for the Verify view. Reads the
+        file directly: it is plain JSON, and a missing or hand-edited file is
+        reported rather than treated as an error."""
+        path = Path(project["path"]) / occommon.OPENCODE_FILE
+        if not path.exists() or path.is_symlink():
+            return None
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
 
 
 # ------------------------------------------------------------ HTTP layer
@@ -813,7 +830,7 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
 
 <dialog id="policy">
   <div class="crumb" id="pol-title"></div>
-  <p class="empty">Extra access for this project, on top of your shared Fence config. Changes take effect when the project's server is restarted: use Stop, then Open. The file fence.json holds personal paths, so add it to .gitignore if the project is shared.</p>
+  <p class="empty">Extra access for this project, on top of your shared Fence config. This writes the project's fence.json and, for OpenCode's own permission layer, a derived opencode.json. Changes take effect when the project's server is restarted: use Stop, then Open. These files hold personal paths, so add them to .gitignore if the project is shared.</p>
   <div id="pol-warn" class="pol-warn" hidden></div>
 
   <div class="pol-group">
@@ -916,6 +933,9 @@ function render(state) {
       : p.policy === "foreign" ? " · config: unmanaged fence.json"
       : p.policy === "local" ? " · custom config"
       : "";
+    const ocNote = p.opencode === "shadowed" ? " · opencode: opencode.jsonc"
+      : p.opencode === "foreign" ? " · opencode: unmanaged opencode.json"
+      : "";
     const lockWhat = p.in_use
       ? (p.in_use.mode === "tui" ? "a terminal session (octui.py)" : "another server")
       : "";
@@ -923,7 +943,7 @@ function render(state) {
     const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
-      : p.state) + polNote + lockNote;
+      : p.state) + polNote + ocNote + lockNote;
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
     list.append(el("li", {},
@@ -1065,18 +1085,23 @@ async function showPolicy(p) {
     const d = await api("/api/projects/" + p.id + "/policy");
     polId = p.id;
     polData = { allow_read: d.allow_read || [], allow_write: d.allow_write || [], allow_domains: d.allow_domains || [] };
-    polEditable = d.status === "absent" || d.status === "local";
+    polEditable = (d.status === "absent" || d.status === "local") &&
+      (d.opencode === "absent" || d.opencode === "local");
     $("pol-title").textContent = p.name + " – project config";
     const warn = $("pol-warn");
+    const notes = [];
     if (d.status === "shadowed") {
-      warn.hidden = false;
-      warn.textContent = "This project has a fence.jsonc, which Fence prefers over fence.json. Edit that file by hand; anything saved here would be ignored.";
+      notes.push("This project has a fence.jsonc, which Fence prefers over fence.json. Edit that file by hand; anything saved here would be ignored.");
     } else if (d.status === "foreign") {
-      warn.hidden = false;
-      warn.textContent = "This project has a fence.json that this dashboard did not create. It is left untouched; edit it by hand.";
-    } else {
-      warn.hidden = true;
+      notes.push("This project has a fence.json that this dashboard did not create. It is left untouched; edit it by hand.");
     }
+    if (d.opencode === "shadowed") {
+      notes.push("This project has an opencode.jsonc, which OpenCode prefers over opencode.json. Edit that file by hand; the OpenCode permissions saved here would be ignored.");
+    } else if (d.opencode === "foreign") {
+      notes.push("This project has an opencode.json that this dashboard did not create. It is left untouched; edit it by hand.");
+    }
+    warn.hidden = notes.length === 0;
+    warn.textContent = notes.join(" ");
     for (const id of ["pol-read-in", "pol-write-in", "pol-domain-in"]) $(id).value = "";
     $("pol-err").textContent = "";
     $("pol-resolved").hidden = true;
@@ -1107,6 +1132,8 @@ $("pol-verify").onclick = async () => {
     if (d.chain) parts.push(d.chain, "");
     parts.push("filesystem: " + JSON.stringify(d.filesystem, null, 2));
     parts.push("network: " + JSON.stringify(d.network, null, 2));
+    parts.push("opencode.json permissions: " +
+      (d.opencode ? JSON.stringify(d.opencode.permissions, null, 2) : "none"));
     box.textContent = parts.join("\n");
   } catch (e) { box.textContent = e.message; }
 };

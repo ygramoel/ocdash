@@ -57,6 +57,31 @@ sessions often re-add that rule at login, so it may need an autostart entry.
 With the outer `bwrap` workaround the X socket is not visible to the sandbox
 anyway; the `xhost` rule is defense in depth.
 
+### Fence's silent default read paths
+
+With `filesystem.defaultDenyRead: true`, Fence still exposes a set of paths
+read-only on top of the policy's `allowRead`. They are not in the config file
+and are not shown by `fence config show` (Fence 0.1.67,
+`GetDefaultReadablePaths()`):
+
+- system: `/bin /sbin /usr /lib /lib64 /etc /opt /run /usr/local /nix /snap
+  /proc /sys /dev /tmp`
+- user tooling: `~/.nvm ~/.fnm ~/.volta ~/.n ~/.pyenv ~/.local/pipx ~/.rbenv
+  ~/.rvm ~/.cargo/bin ~/.rustup ~/go/bin ~/.go ~/.local/bin ~/bin ~/.bun/bin
+  ~/.deno/bin`
+
+The mode matters. Without `defaultDenyRead`, Fence mounts the *whole*
+filesystem read-only (`--ro-bind / /`), so everything under `~` is readable;
+the narrow list above only applies in `defaultDenyRead` mode. `strictDenyRead:
+true` suppresses the defaults entirely, leaving only `allowRead` — but then the
+system paths needed to run anything must be allowed explicitly, so it is rarely
+practical.
+
+`denyRead` is applied last and wins over the defaults and over `allowRead`, so
+it is the way to hide one of these paths (the example uses it for `/run` and
+`/tmp/.X11-unix`). The obvious trap: denying a directory that holds the
+`opencode` binary hides OpenCode itself, and `allowRead` cannot restore it.
+
 ### Fence plugin
 
 `@fencesandbox/opencode-fence` hooks `tool.execute.before` for OpenCode's bash
@@ -137,6 +162,35 @@ Fence prefers `.jsonc`. The dashboard's **Config** dialog and `ocweb.py`'s
 `filesystem` and `network`. Folder paths are resolved and must exist, the
 catch-all domain `*` is refused, and the file is created mode 600. Since it holds
 personal paths, it should be git-ignored in a shared project.
+
+### The OpenCode half of a grant
+
+Fence is the security boundary, but OpenCode checks its own `permissions` first
+for the agent's `read`/`edit` tools; the Fence plugin only covers the shell tool.
+A folder Fence allows is therefore still refused at OpenCode's layer unless
+OpenCode agrees. ocdash mirrors the project's entries into a derived strict-JSON
+`<project>/opencode.json` (read folder → `external_directory` allow; write folder
+→ an `edit` allow as well; domain → `webfetch` allow), with the same
+managed-file discipline as `fence.json` and `opencode.jsonc` as the
+preferred-by-OpenCode escape hatch.
+
+Two measured behaviours (OpenCode 2.3.0) were needed to design this; both are
+behaviour rather than documented contract, so they are candidates to break on an
+upgrade:
+
+- A project's `permissions` are **merged with** the shared config's, not
+  substituted for them: the shared rules stay in force.
+- A project rule **wins** for the path or URL it names, so it overrides the
+  shared `external_directory: * deny` and the shared `edit`/`webfetch` `ask`
+  (both measured). The exception therefore belongs in the *project* file, not the
+  global one.
+
+`opencode reload` (or `opencode reload --server <url>`) re-reads config on a
+running server, so the OpenCode half of a change can apply without a restart; the
+Fence half is still read at sandbox start, so a folder or domain grant as a whole
+still needs Stop/Open. `opencode debug config` (or `GET /api/config`) lists the
+configuration sources — `opencode.json` and `opencode.jsonc` both count, with
+`.jsonc` preferred — which is how the precedence above was checked.
 
 ## Part 2 — OpenCode integration (v2.3.0)
 
@@ -259,7 +313,13 @@ build, so it was deferred.
   reload keeps working; needs care with streaming responses, WebSockets and
   cookies.
 - Automate the `xhost` rule for each login.
-- A small audit script to re-check the sandbox after Fence upgrades.
+- A small audit script to re-check the sandbox after Fence upgrades, including
+  the OpenCode permission precedence the per-project `opencode.json` relies on
+  (see "The OpenCode half of a grant").
+- The public OpenCode permissions docs do not state, and for 2.3.0 misdescribe,
+  how a project's `permissions` combine with the shared config. Deliberately not
+  reported upstream: the tracker is too busy for a meaningful duplicate search.
+  The measured behaviour is recorded above; treat it as liable to change.
 - `ocdash.py` still uses the legacy `~/.config/ocweb/` and
   `~/.local/state/ocweb/` paths; consider renaming for consistency.
 
