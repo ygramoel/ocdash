@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-11
+
 ### Added
 
 - Per-project OpenCode permissions: a project with extra access now also gets a
@@ -22,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dashboard, stub-based launcher tests that run anywhere (including inside
   ocdash), and host-only end-to-end tests that launch the real `bwrap`/`fence`
   sandbox with a stub `opencode`. Run it with `tests/run_tests.sh` (fast) and
-  `tests/run_smoke.sh` (end-to-end).
+  `tests/run_smoke.sh` (end-to-end); the fast layer also runs in GitHub Actions
+  on every push.
 
 ### Changed
 
@@ -91,6 +94,7 @@ Initial public release.
 - Example `fence.jsonc` and `opencode.jsonc` under `examples/`.
 - `docs/`: an introduction, a per-project configuration guide, and design notes.
 
-[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.1.0
