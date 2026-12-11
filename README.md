@@ -1,6 +1,6 @@
 # ocdash
 
-[![tests](https://github.com/ygramoel/ocdash/actions/workflows/tests.yml/badge.svg)](https://github.com/ygramoel/ocdash/actions/workflows/tests.yml)
+[![tests](https://github.com/ygramoel/ocdash/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/ygramoel/ocdash/actions/workflows/tests.yml)
 
 **Run AI coding agents on your own machine — one sandboxed server per project, with local-only data and no shared history between projects.**
 
