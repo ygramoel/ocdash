@@ -44,6 +44,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -53,12 +54,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import occommon
 from occommon import OcError, PRIVATE_NAME, PORT_FILE, USERNAME
+import octranscript
 
 DEFAULT_DASHBOARD_PORT = 8750
 PROJECT_PORT_RANGE = (10000, 32000)  # below Linux's ephemeral port range
 STARTUP_TIMEOUT = 30
 MAX_BODY = 64 * 1024
 LOG_TAIL_BYTES = 20000
+TRANSCRIPT_TTL = 600  # seconds a generated transcript stays downloadable
+
+
+def _ascii_name(text):
+    """A safe, ASCII-only filename fragment for Content-Disposition."""
+    cleaned = text.encode("ascii", "ignore").decode().strip(" .-")
+    return cleaned or "transcript"
 
 
 def _xdg(variable, fallback):
@@ -395,6 +404,8 @@ class App:
         self.allowed_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
         self.store = Store(CONFIG_DIR / "projects.json")
         self.manager = Manager()
+        self.transcripts = {}          # one-time-ish download links, keyed by token
+        self.transcript_lock = threading.Lock()
 
     def find(self, pid):
         with self.store.lock:
@@ -582,6 +593,79 @@ class App:
         result["opencode"] = self._opencode_document(project)
         return result
 
+    def transcript_sessions(self, pid):
+        """List the sessions in a project's own OpenCode database."""
+        project = self.find(pid)
+        try:
+            sessions = octranscript.list_sessions_for(Path(project["path"]))
+        except OcError as exc:
+            raise UserError(str(exc))
+        return {"sessions": [
+            {"id": s["id"], "title": s["title"],
+             "updated": octranscript.stamp(s["time_updated"])}
+            for s in sessions]}
+
+    def transcript_handoff(self, pid, session_id, fmt, tools=False):
+        """Render a session and return a one-time URL that serves it.
+
+        `fmt` is "html" (a printable page) or "pdf"; `tools` includes tool
+        calls and their output, which are hidden by default as in the browser.
+        The dashboard is reached from a browser, so the result is handed off
+        through an unguessable, short-lived link rather than a Bearer-token
+        fetch."""
+        project = self.find(pid)
+        if not isinstance(session_id, str) or not session_id:
+            raise UserError("a session id is required")
+        if fmt not in ("html", "pdf"):
+            raise UserError("unknown format")
+        try:
+            session, messages = octranscript.read_session(Path(project["path"]),
+                                                          session_id)
+        except OcError as exc:
+            raise UserError(str(exc))
+        turns = octranscript.build_turns(messages, include_reasoning=False,
+                                         include_tools=bool(tools),
+                                         tool_output=2000)
+        html_text = octranscript.to_html(session, turns)
+        title = session.get("title") or session_id
+        if fmt == "pdf":
+            body = self._transcript_pdf(html_text)
+            filename = _ascii_name(octranscript.safe_name(title, session_id)) + ".pdf"
+            return {"url": self._store_transcript(body, "application/pdf",
+                                                  filename)}
+        return {"url": self._store_transcript(
+            html_text.encode(), "text/html; charset=utf-8", None)}
+
+    @staticmethod
+    def _transcript_pdf(html_text):
+        with tempfile.TemporaryDirectory(prefix="ocdash-transcript-") as tmp:
+            html_path = Path(tmp) / "transcript.html"
+            pdf_path = Path(tmp) / "transcript.pdf"
+            html_path.write_text(html_text, encoding="utf-8")
+            converter, errors = octranscript.html_to_pdf(html_path, pdf_path)
+            if not converter:
+                raise UserError("could not build a PDF: "
+                                + ("; ".join(errors) or "no converter available"))
+            return pdf_path.read_bytes()
+
+    def _store_transcript(self, body, content_type, filename):
+        key = secrets.token_urlsafe(16)
+        expiry = time.monotonic() + TRANSCRIPT_TTL
+        with self.transcript_lock:
+            now = time.monotonic()
+            self.transcripts = {k: v for k, v in self.transcripts.items()
+                                if v[3] > now}
+            self.transcripts[key] = (body, content_type, filename, expiry)
+        return f"/transcript/{key}"
+
+    def get_transcript(self, key):
+        with self.transcript_lock:
+            item = self.transcripts.get(key)
+            if item is None or item[3] <= time.monotonic():
+                self.transcripts.pop(key, None)
+                return None
+            return item[:3]
+
     @staticmethod
     def _opencode_document(project):
         """The project's OpenCode policy file, for the Verify view. Reads the
@@ -608,7 +692,11 @@ HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
 PROJECT_ACTION = re.compile(
-    r"/api/projects/([0-9a-f]{12})/(policy/resolved|policy|login|log|start|stop|remove)")
+    r"/api/projects/([0-9a-f]{12})/"
+    r"(policy/resolved|policy|login|log|start|stop|remove|sessions|transcript)")
+
+TRANSCRIPT_CSP = "default-src 'none'; style-src 'unsafe-inline'"
+TRANSCRIPT_LINK = re.compile(r"/transcript/([A-Za-z0-9_-]{16,64})")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -632,6 +720,18 @@ class Handler(BaseHTTPRequestHandler):
     def _html(self, text):
         self._send(200, text.encode(), "text/html; charset=utf-8",
                    {"Content-Security-Policy": HTML_CSP})
+
+    def _serve_transcript(self, app, key):
+        item = app.get_transcript(key)
+        if item is None:
+            raise UserError("this transcript link has expired", 404)
+        body, content_type, filename = item
+        extra = {}
+        if content_type.startswith("text/html"):
+            extra["Content-Security-Policy"] = TRANSCRIPT_CSP
+        if filename:
+            extra["Content-Disposition"] = f'attachment; filename="{filename}"'
+        self._send(200, body, content_type, extra)
 
     def _authorized(self):
         header = self.headers.get("Authorization", "")
@@ -674,6 +774,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self._html(INDEX_HTML)
                 if re.fullmatch(r"/open/[0-9a-f]{12}", path):
                     return self._html(OPEN_HTML)
+                link = TRANSCRIPT_LINK.fullmatch(path)
+                if link:
+                    return self._serve_transcript(app, link.group(1))
                 if path == "/api/ping":
                     return self._json(200, {"app": "ocweb-dashboard"})
             if not path.startswith("/api/"):
@@ -710,8 +813,8 @@ class Handler(BaseHTTPRequestHandler):
         match = PROJECT_ACTION.fullmatch(path)
         if match:
             pid, action = match.groups()
-            get_only = ("login", "log", "policy/resolved")
-            post_only = ("start", "stop", "remove")
+            get_only = ("login", "log", "policy/resolved", "sessions")
+            post_only = ("start", "stop", "remove", "transcript")
             if (action in get_only and method != "GET") or \
                     (action in post_only and method != "POST"):
                 raise UserError("not found", 404)
@@ -724,6 +827,12 @@ class Handler(BaseHTTPRequestHandler):
                 return app.manager.access(project)
             if action == "log":
                 return app.log_tail(pid)
+            if action == "sessions":
+                return app.transcript_sessions(pid)
+            if action == "transcript":
+                return app.transcript_handoff(pid, body.get("session"),
+                                              body.get("format"),
+                                              body.get("tools"))
             if action == "start":
                 app.manager.start(project)
                 return app.manager.info(project)
@@ -775,6 +884,7 @@ dialog::backdrop{background:rgba(0,0,0,.4)}
 .foot{display:flex;gap:.5rem;justify-content:flex-end;margin-top:.8rem}
 .lbl{width:5.5rem;color:var(--muted);align-self:center}
 .err{color:var(--bad);min-height:1.2em;font-size:.9rem}
+.toggle{display:flex;align-items:center;gap:.4rem;color:var(--muted);font-size:.9rem;margin:.3rem 0}
 pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--line);padding:.6rem;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem}
 .pol-group{margin:.8rem 0}
 .pol-head{font-weight:600;margin-bottom:.3rem}
@@ -826,6 +936,15 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
   <div class="crumb" id="log-title"></div>
   <pre id="log-text"></pre>
   <div class="foot"><button id="log-close">Close</button></div>
+</dialog>
+
+<dialog id="transcript">
+  <div class="crumb" id="tr-title"></div>
+  <p class="empty">View opens the transcript in a new tab: a plain page you can print to PDF with the browser. PDF builds a file directly. Both read the project's own session database and show the conversation as the browser does.</p>
+  <label class="toggle"><input type="checkbox" id="tr-tools"> Include tool calls and their output</label>
+  <div class="folders" id="tr-list"></div>
+  <div class="err" id="tr-err"></div>
+  <div class="foot"><button id="tr-close">Close</button></div>
 </dialog>
 
 <dialog id="policy">
@@ -959,6 +1078,7 @@ function render(state) {
         el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),
         el("button", { onclick: () => showLog(p) }, "Log"),
+        el("button", { onclick: () => showTranscript(p) }, "Transcript"),
         el("button", { onclick: () => askRemove(p) }, "Remove"))));
   }
 }
@@ -978,6 +1098,46 @@ async function showLog(p) {
   } catch (e) { banner(e.message); }
 }
 $("log-close").onclick = () => $("logbox").close();
+
+let trId = null;
+async function showTranscript(p) {
+  trId = p.id;
+  $("tr-title").textContent = p.name + " – transcript";
+  $("tr-err").textContent = "";
+  const box = $("tr-list");
+  box.replaceChildren(el("div", { class: "empty" }, "Loading…"));
+  $("transcript").showModal();
+  try {
+    const d = await api("/api/projects/" + p.id + "/sessions");
+    box.replaceChildren();
+    if (!d.sessions.length) {
+      box.append(el("div", { class: "empty" }, "No sessions in this project yet."));
+      return;
+    }
+    for (const s of d.sessions) {
+      box.append(el("div", { class: "pol-item" },
+        el("span", {}, (s.title || "(untitled)") + " · " + s.updated),
+        el("span", { class: "actions" },
+          el("button", { onclick: () => deliverTranscript(s.id, "html") }, "View"),
+          el("button", { onclick: () => deliverTranscript(s.id, "pdf") }, "PDF"))));
+    }
+  } catch (e) { box.replaceChildren(); $("tr-err").textContent = e.message; }
+}
+
+async function deliverTranscript(session, format) {
+  $("tr-err").textContent = "";
+  try {
+    const d = await api("/api/projects/" + trId + "/transcript",
+      { session, format, tools: $("tr-tools").checked });
+    const a = el("a", { href: d.url });
+    if (format === "pdf") a.setAttribute("download", "");
+    else { a.target = "_blank"; a.rel = "noopener"; }
+    document.body.append(a);
+    a.click();
+    a.remove();
+  } catch (e) { $("tr-err").textContent = e.message; }
+}
+$("tr-close").onclick = () => $("transcript").close();
 
 async function showAccess(p) {
   try {

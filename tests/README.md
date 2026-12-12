@@ -5,7 +5,7 @@ sandbox:
 
 | Layer | Files | Needs | Runs inside ocdash? |
 |-------|-------|-------|---------------------|
-| Fast / anywhere | `test_occommon.py`, `test_ocdash.py`, `test_launchers.py` | Python 3 only | yes |
+| Fast / anywhere | `test_occommon.py`, `test_ocdash.py`, `test_launchers.py`, `test_octranscript.py` | Python 3 only | yes |
 | Host-only end-to-end | `test_smoke_host.py` | real `bwrap` + `fence` | no (auto-skips) |
 
 Standard library only (`unittest`); no third-party dependency, no build step.
@@ -93,8 +93,12 @@ makes a non-server stub block, which is useful when poking at things by hand.
   the exact `bwrap`/`fence` command vectors and sandbox environment.
 * `test_ocdash.py` — root and hidden-folder checks, project ids, port
   allocation, the project store, the config loader, `App` routes (add/browse/
-  mkdir/policy/verify/log), and the HTTP layer (token, `Host`, JSON, size
+  mkdir/policy/verify/log), the transcript routes (session listing and the
+  HTML/PDF hand-off links), and the HTTP layer (token, `Host`, JSON, size
   limits, security headers, 404).
+* `test_octranscript.py` — reading a project's session database (list and read a
+  session), the Markdown→HTML renderer (headings, bold, code, lists, tables,
+  escaping) and the tool/reasoning toggles.
 * `test_launchers.py` — the launchers end to end against the stubs: the exact
   command line, the lock fd, the per-project environment, the saved port, the
   `--init` gate, an in-use port, a second instance reporting the lock, policy

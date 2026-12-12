@@ -16,7 +16,9 @@ from pathlib import Path
 from unittest import mock
 
 from tests import support  # noqa: F401  (puts the repository root on sys.path)
+from tests.test_octranscript import write_session_db
 import occommon
+import octranscript
 import ocdash
 
 
@@ -193,6 +195,73 @@ class AppTests(CaseWithConfig):
         self.assertEqual(self.app.log_tail(pid), {"log": ""})
 
 
+class TranscriptTests(CaseWithConfig):
+    def setUp(self):
+        super().setUp()
+        self.directory = self.make_dir("proj")
+        self.pid = self.app.add_project(str(self.directory))["id"]
+        self.sid = write_session_db(self.directory)
+
+    def test_sessions_listing(self):
+        data = self.app.transcript_sessions(self.pid)
+        self.assertEqual([s["id"] for s in data["sessions"]], [self.sid])
+        self.assertIn("updated", data["sessions"][0])
+
+    def test_sessions_listing_without_a_database(self):
+        empty = self.make_dir("empty")
+        pid = self.app.add_project(str(empty))["id"]
+        with self.assertRaises(ocdash.UserError):
+            self.app.transcript_sessions(pid)
+
+    def test_html_handoff_and_retrieval(self):
+        result = self.app.transcript_handoff(self.pid, self.sid, "html")
+        self.assertTrue(result["url"].startswith("/transcript/"))
+        key = result["url"].rsplit("/", 1)[1]
+        body, content_type, filename = self.app.get_transcript(key)
+        self.assertEqual(content_type, "text/html; charset=utf-8")
+        self.assertIsNone(filename)
+        self.assertIn(b"<h4>Answer</h4>", body)
+        self.assertNotIn(b'class="tool"', body)  # hidden by default
+
+    def test_tool_calls_can_be_included(self):
+        result = self.app.transcript_handoff(self.pid, self.sid, "html",
+                                             tools=True)
+        key = result["url"].rsplit("/", 1)[1]
+        body, _, _ = self.app.get_transcript(key)
+        self.assertIn(b'class="tool"', body)
+        self.assertIn(b"file body", body)
+
+    def test_unknown_session_raises(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.transcript_handoff(self.pid, "ses_missing", "html")
+
+    def test_bad_format_raises(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.transcript_handoff(self.pid, self.sid, "docx")
+
+    def test_pdf_handoff(self):
+        def fake(html_path, pdf_path, engine=None):
+            Path(pdf_path).write_bytes(b"%PDF-1.4 test")
+            return "fake", None
+
+        with mock.patch.object(octranscript, "html_to_pdf", fake):
+            result = self.app.transcript_handoff(self.pid, self.sid, "pdf")
+        key = result["url"].rsplit("/", 1)[1]
+        body, content_type, filename = self.app.get_transcript(key)
+        self.assertEqual(content_type, "application/pdf")
+        self.assertEqual(body, b"%PDF-1.4 test")
+        self.assertTrue(filename.endswith(".pdf"))
+
+    def test_pdf_without_a_converter_raises(self):
+        with mock.patch.object(octranscript, "html_to_pdf",
+                               lambda *a, **k: (None, ["chromium: no"])):
+            with self.assertRaises(ocdash.UserError):
+                self.app.transcript_handoff(self.pid, self.sid, "pdf")
+
+    def test_unknown_handoff_key_is_gone(self):
+        self.assertIsNone(self.app.get_transcript("a" * 22))
+
+
 class HttpTests(CaseWithConfig):
     def setUp(self):
         super().setUp()
@@ -262,6 +331,57 @@ class HttpTests(CaseWithConfig):
              "Content-Type": "application/json",
              "Content-Length": str(ocdash.MAX_BODY + 1)})
         self.assertEqual(status, 413)
+
+    def _project_with_db(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        return pid, write_session_db(directory)
+
+    def test_transcript_endpoints_require_a_token(self):
+        pid, _ = self._project_with_db()
+        self.assertEqual(self.raw("GET", f"/api/projects/{pid}/sessions")[0], 401)
+        status, _, _ = self.raw("POST", f"/api/projects/{pid}/transcript",
+                                {"Content-Type": "application/json",
+                                 "Content-Length": "2"}, b"{}")
+        self.assertEqual(status, 401)
+
+    def test_sessions_and_transcript_through_http(self):
+        pid, sid = self._project_with_db()
+        auth = {"Authorization": "Bearer secret"}
+        status, body, _ = self.raw("GET", f"/api/projects/{pid}/sessions", auth)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["sessions"][0]["id"], sid)
+
+        payload = json.dumps({"session": sid, "format": "html"}).encode()
+        status, body, _ = self.raw(
+            "POST", f"/api/projects/{pid}/transcript",
+            {**auth, "Content-Type": "application/json",
+             "Content-Length": str(len(payload))}, payload)
+        self.assertEqual(status, 200)
+        url = json.loads(body)["url"]
+        # The hand-off link is reached by ordinary navigation, so it is not
+        # Bearer-protected; its unguessable key protects it instead.
+        status, body, headers = self.raw("GET", url)
+        self.assertEqual(status, 200)
+        self.assertIn(b"<h4>Answer</h4>", body)
+        self.assertIn("style-src 'unsafe-inline'",
+                      headers.get("Content-Security-Policy", ""))
+
+    def test_unknown_transcript_link_is_404(self):
+        self.assertEqual(self.raw("GET", "/transcript/" + "a" * 22)[0], 404)
+
+    def test_transcript_tools_toggle_through_http(self):
+        pid, sid = self._project_with_db()
+        payload = json.dumps({"session": sid, "format": "html",
+                              "tools": True}).encode()
+        status, body, _ = self.raw(
+            "POST", f"/api/projects/{pid}/transcript",
+            {"Authorization": "Bearer secret", "Content-Type": "application/json",
+             "Content-Length": str(len(payload))}, payload)
+        self.assertEqual(status, 200)
+        url = json.loads(body)["url"]
+        _, served, _ = self.raw("GET", url)
+        self.assertIn(b'class="tool"', served)
 
 
 if __name__ == "__main__":

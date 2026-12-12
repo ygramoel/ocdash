@@ -77,9 +77,10 @@ account of what this does and does not protect.
 
 | File | What it does |
 |------|--------------|
-| `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, opens the browser already logged in, and shows logs and per-run credentials. |
+| `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, opens the browser already logged in, and shows logs, per-run credentials and session transcripts (HTML or PDF). |
 | `ocweb.py` | Single-project browser launcher, for use from the command line. Shares the same sandbox launch and storage layout as the dashboard. |
 | `octui.py` | Single-project terminal (TUI) launcher. Runs OpenCode's TUI with a private server in the same sandbox and storage layout. |
+| `octranscript.py` | Render a project's OpenCode session as Markdown, HTML or PDF from the command line. Shares its database reading and rendering with the dashboard's **Transcript** action. |
 | `occommon.py` | Shared helpers used by `ocdash.py`, `ocweb.py` and `octui.py` (private storage, sandbox environment and command, project-local Fence policy). |
 
 All of them require only the Python standard library — no database, no
@@ -133,14 +134,14 @@ background service.
 ```sh
 git clone https://github.com/ygramoel/ocdash.git
 cd ocdash
-chmod +x ocdash.py ocweb.py octui.py
-install -m755 ocdash.py ocweb.py octui.py occommon.py ~/.local/bin/   # or any directory on PATH
+chmod +x ocdash.py ocweb.py octui.py octranscript.py
+install -m755 ocdash.py ocweb.py octui.py octranscript.py occommon.py ~/.local/bin/   # or any directory on PATH
 ```
 
 To update later, reinstall the same way (or, instead of copying, symlink
-`ocdash.py`, `ocweb.py`, `octui.py` and `occommon.py` from this directory into
-your `PATH`; the scripts import `occommon.py`, so a symlink must resolve to a
-directory that also contains it), then restart the dashboard.
+`ocdash.py`, `ocweb.py`, `octui.py`, `octranscript.py` and `occommon.py` from
+this directory into your `PATH`; the scripts import `occommon.py`, so a symlink
+must resolve to a directory that also contains it), then restart the dashboard.
 See [Troubleshooting](#troubleshooting).
 
 ## Quick start

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `octranscript.py` and a dashboard **Transcript** action: turn a project's own
+  OpenCode session into a standalone HTML page or a PDF. The CLI lists a
+  project's sessions and writes Markdown, HTML or PDF
+  (`octranscript.py [-s SESSION] [-f md|html|pdf]`); the dashboard action lists
+  the same sessions and opens the HTML in a new tab (printable) or downloads a
+  PDF. Sessions are read directly from the project's
+  `<project>/.opencode-local/data/opencode/opencode.db` (read-only, from a
+  private copy), so neither the sandbox nor the server's per-run password is
+  needed. Like the browser view, it renders the assistant's Markdown (including
+  GFM pipe tables) and omits tool calls unless asked (the dashboard's "include
+  tool calls" box, or `--tools` / `--reasoning` on the command line). PDF output
+  uses the first working converter of weasyprint, wkhtmltopdf or a headless
+  Chromium-family browser (`--pdf-engine` forces one).
+
 ## [0.3.0] - 2026-12-11
 
 ### Added
