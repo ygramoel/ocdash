@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-12
+
 ### Added
 
 - `octranscript.py` and a dashboard **Transcript** action: turn a project's own
@@ -110,7 +112,8 @@ Initial public release.
 - Example `fence.jsonc` and `opencode.jsonc` under `examples/`.
 - `docs/`: an introduction, a per-project configuration guide, and design notes.
 
-[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.4.0
 [0.3.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.3.0
 [0.2.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.2.0
 [0.1.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.1.0
