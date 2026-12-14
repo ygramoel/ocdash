@@ -4,7 +4,7 @@
 Usage: ocdash.py [--port PORT] [--no-browser]
 
 Starts a small web dashboard on 127.0.0.1 (or, if one is already running,
-just opens it). From the dashboard you can add, open, stop and remove
+just opens it). From the dashboard you can add, open, stop, move and remove
 projects. Opening a project starts `fence -p PORT -- opencode serve` for it
 (unless it is already running) and opens the OpenCode web UI in a new tab,
 already logged in.
@@ -32,6 +32,7 @@ domains on top of the shared Fence policy, and can verify the result by running
 """
 
 import argparse
+import errno
 import hashlib
 import hmac
 import json
@@ -207,6 +208,15 @@ class Store:
             self.projects.append(project)
             self._save()
 
+    def rename(self, pid, new_id, new_path):
+        with self.lock:
+            for project in self.projects:
+                if project["id"] == pid:
+                    project["id"] = new_id
+                    project["path"] = new_path
+                    break
+            self._save()
+
     def remove(self, pid):
         with self.lock:
             self.projects = [p for p in self.projects if p["id"] != pid]
@@ -262,6 +272,7 @@ class Manager:
             "id": project["id"],
             "name": path.name or str(path),
             "path": project["path"],
+            "parent": str(path.parent),
             "port": project["port"],
             "exists": path.is_dir(),
             "state": state,
@@ -375,6 +386,12 @@ class Manager:
             run.state = "stopped"
         if run.project_lock is not None:
             run.project_lock.release()
+
+    def forget(self, pid):
+        """Drop the bookkeeping for a project id that no longer exists (after a
+        move, whose id is derived from the project's path)."""
+        with self.lock:
+            self.runs.pop(pid, None)
 
     def stop_all(self):
         with self.lock:
@@ -527,6 +544,84 @@ class App:
                 shutil.rmtree(private)
         self.store.remove(pid)
         return {}
+
+    def _move_target(self, raw, source):
+        """Resolve and check a move destination. Unlike _directory, the target
+        must not exist yet: only its parent has to be a real folder inside the
+        roots, so a plain rename (same parent, a new name) is covered too."""
+        if not isinstance(raw, str) or not raw:
+            raise UserError("a destination path is required")
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise UserError("the path must be absolute")
+        name = path.name
+        if name in ("", ".", "..") or "/" in name or "\0" in name or len(name) > 200:
+            raise UserError("invalid folder name")
+        try:
+            parent = path.parent.resolve(strict=True)
+        except OSError as exc:
+            raise UserError(f"cannot use that folder: {exc.strerror or exc}")
+        if not parent.is_dir():
+            raise UserError(f"not a directory: {parent}")
+        target = parent / name
+        if target == source:
+            return target
+        if not in_roots(target, self.roots):
+            raise UserError(
+                "that folder is outside the allowed roots (or inside a hidden folder)")
+        if target.exists() or target.is_symlink():
+            raise UserError("that folder already exists")
+        if source in target.parents:
+            raise UserError("cannot move a project into its own folder")
+        return target
+
+    def move_project(self, pid, raw):
+        """Rename or move a project's folder and follow it in the list.
+
+        The project's data lives inside its folder (``.opencode-local``), so its
+        sessions, settings and saved port move with it; only the stored path and
+        the id derived from it change. The project must not be open: the same
+        lock that keeps one project to one instance also refuses the move, so a
+        running server (this dashboard's own, a terminal session, or another
+        launcher) is never yanked out from under itself. The dashboard disables
+        its Move button for an open project, so this guard is the backstop."""
+        project = self.find(pid)
+        source = Path(project["path"])
+        if not source.is_dir():
+            raise UserError("the project directory no longer exists")
+        target = self._move_target(raw, source)
+        if target == source:
+            return self.manager.info(project)
+        holder = occommon.lock_status(source / PRIVATE_NAME)
+        if holder is not None:
+            who = occommon.LOCK_MODE_LABELS.get(holder.get("mode"),
+                                                "another OpenCode instance")
+            raise UserError(f"this project is open in {who}; stop it before moving it")
+        try:
+            os.rename(source, target)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise UserError(f"could not move the project: {exc.strerror or exc}")
+            try:  # a different filesystem: copy, then remove the original
+                shutil.move(str(source), str(target))
+            except (OSError, shutil.Error) as copy_exc:
+                raise UserError(f"could not move the project: {copy_exc}")
+        self.manager.forget(pid)
+        new_id = project_id(str(target))
+        self.store.rename(pid, new_id, str(target))
+        self._move_log(pid, new_id)
+        return self.manager.info(self.find(new_id))
+
+    @staticmethod
+    def _move_log(old_id, new_id):
+        """Carry a project's server log over to its new id, if there is one."""
+        old = LOG_DIR / f"{old_id}.log"
+        if old.is_symlink() or not old.exists():
+            return
+        try:
+            old.replace(LOG_DIR / f"{new_id}.log")
+        except OSError:
+            pass
 
     def log_tail(self, pid):
         self.find(pid)
@@ -693,7 +788,7 @@ HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
 
 PROJECT_ACTION = re.compile(
     r"/api/projects/([0-9a-f]{12})/"
-    r"(policy/resolved|policy|login|log|start|stop|remove|sessions|transcript)")
+    r"(policy/resolved|policy|login|log|start|stop|remove|move|sessions|transcript)")
 
 TRANSCRIPT_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 TRANSCRIPT_LINK = re.compile(r"/transcript/([A-Za-z0-9_-]{16,64})")
@@ -814,7 +909,7 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             pid, action = match.groups()
             get_only = ("login", "log", "policy/resolved", "sessions")
-            post_only = ("start", "stop", "remove", "transcript")
+            post_only = ("start", "stop", "remove", "move", "transcript")
             if (action in get_only and method != "GET") or \
                     (action in post_only and method != "POST"):
                 raise UserError("not found", 404)
@@ -841,6 +936,8 @@ class Handler(BaseHTTPRequestHandler):
                 return app.manager.info(project)
             if action == "remove":
                 return app.remove_project(pid, bool(body.get("delete_data")))
+            if action == "move":
+                return app.move_project(pid, body.get("path"))
         raise UserError("not found", 404)
 
 
@@ -922,6 +1019,22 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
   <div class="foot">
     <button id="rm-cancel">Cancel</button>
     <button id="rm-ok" class="primary">Remove</button>
+  </div>
+</dialog>
+
+<dialog id="mover">
+  <div class="crumb" id="mv-title"></div>
+  <p class="empty">Choose the destination folder and, if you like, a new name. The project's <code>.opencode-local</code> moves with it, so its sessions, settings and port are kept. Stop the project first: Move is only available while it is closed.</p>
+  <div class="crumb" id="mv-path"></div>
+  <div class="folders" id="mv-list"></div>
+  <div class="row">
+    <span class="lbl">New name</span>
+    <input type="text" id="mv-name" maxlength="200">
+  </div>
+  <div class="err" id="mv-err"></div>
+  <div class="foot">
+    <button id="mv-cancel">Cancel</button>
+    <button id="mv-go" class="primary" disabled>Move here</button>
   </div>
 </dialog>
 
@@ -1079,6 +1192,12 @@ function render(state) {
         el("button", { onclick: () => showPolicy(p) }, "Config"),
         el("button", { onclick: () => showLog(p) }, "Log"),
         el("button", { onclick: () => showTranscript(p) }, "Transcript"),
+        el("button", { disabled: !p.exists || !!p.in_use || active,
+          title: !p.exists ? "The project directory is missing"
+            : p.in_use ? "This project is already open in " + lockWhat + "; stop it first"
+            : active ? "This project's server is running; stop it first"
+            : "Move or rename this project's folder",
+          onclick: () => askMove(p) }, "Move"),
         el("button", { onclick: () => askRemove(p) }, "Remove"))));
   }
 }
@@ -1171,6 +1290,13 @@ $("rm-ok").onclick = () => {
   act(() => api("/api/projects/" + p.id + "/remove", { delete_data: deleteData }));
 };
 
+function folderList(box, data, onGo) {
+  box.replaceChildren();
+  if (data.parent !== null) box.append(el("button", { onclick: () => onGo(data.parent) }, "↑ .."));
+  for (const entry of data.entries) box.append(el("button", { onclick: () => onGo(entry.path) }, "📁 " + entry.name));
+  if (!data.entries.length) box.append(el("div", { class: "empty" }, "No subfolders."));
+}
+
 let current = null;
 async function browse(path) {
   $("pk-err").textContent = "";
@@ -1180,11 +1306,7 @@ async function browse(path) {
     $("pk-path").textContent = d.path || "Choose a location";
     $("pk-use").disabled = !d.path;
     $("pk-mk").disabled = !d.path;
-    const box = $("pk-list");
-    box.replaceChildren();
-    if (d.parent !== null) box.append(el("button", { onclick: () => browse(d.parent) }, "↑ .."));
-    for (const entry of d.entries) box.append(el("button", { onclick: () => browse(entry.path) }, "📁 " + entry.name));
-    if (!d.entries.length) box.append(el("div", { class: "empty" }, "No subfolders."));
+    folderList($("pk-list"), d, browse);
   } catch (e) { $("pk-err").textContent = e.message; }
 }
 $("add").onclick = () => { $("pk-new").value = ""; $("picker").showModal(); browse(""); };
@@ -1204,6 +1326,42 @@ $("pk-use").onclick = async () => {
     $("picker").close();
     refresh();
   } catch (e) { $("pk-err").textContent = e.message; }
+};
+
+let moving = null;
+let mvDir = "";
+async function mvBrowse(path) {
+  $("mv-err").textContent = "";
+  try {
+    const d = await api("/api/browse?path=" + encodeURIComponent(path || ""));
+    mvDir = d.path;
+    $("mv-path").textContent = d.path || "Choose a destination";
+    $("mv-go").disabled = !d.path;
+    folderList($("mv-list"), d, mvBrowse);
+  } catch (e) { $("mv-err").textContent = e.message; }
+}
+
+function askMove(p) {
+  moving = p;
+  $("mv-title").textContent = "Move " + p.name;
+  $("mv-name").value = p.name;
+  $("mv-err").textContent = "";
+  $("mv-go").disabled = true;
+  $("mover").showModal();
+  mvBrowse(p.parent);
+}
+$("mv-cancel").onclick = () => $("mover").close();
+$("mv-go").onclick = async () => {
+  const name = $("mv-name").value.trim();
+  if (!name) { $("mv-err").textContent = "a name is required"; return; }
+  if (name.includes("/")) { $("mv-err").textContent = "the name cannot contain a slash"; return; }
+  const target = (mvDir === "/" ? "" : mvDir) + "/" + name;
+  $("mv-err").textContent = "";
+  try {
+    await api("/api/projects/" + moving.id + "/move", { path: target });
+    $("mover").close();
+    refresh();
+  } catch (e) { $("mv-err").textContent = e.message; }
 };
 
 let polId = null;

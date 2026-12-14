@@ -93,9 +93,10 @@ makes a non-server stub block, which is useful when poking at things by hand.
   the exact `bwrap`/`fence` command vectors and sandbox environment.
 * `test_ocdash.py` — root and hidden-folder checks, project ids, port
   allocation, the project store, the config loader, `App` routes (add/browse/
-  mkdir/policy/verify/log), the transcript routes (session listing and the
-  HTML/PDF hand-off links), and the HTTP layer (token, `Host`, JSON, size
-  limits, security headers, 404).
+  mkdir/policy/verify/log), the move/rename action (path and id follow the
+  folder, data and port kept, locked/outside-root/existing-target refusals), the
+  transcript routes (session listing and the HTML/PDF hand-off links), and the
+  HTTP layer (token, `Host`, JSON, size limits, security headers, 404).
 * `test_octranscript.py` — reading a project's session database (list and read a
   session), the Markdown→HTML renderer (headings, bold, code, lists, tables,
   escaping) and the tool/reasoning toggles.

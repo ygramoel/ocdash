@@ -9,6 +9,7 @@ ocdash sandbox (the HTTP tests bind loopback, which needs no namespaces).
 import http.client
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -88,6 +89,15 @@ class StoreTests(CaseWithConfig):
         self.assertEqual(ocdash.Store(path).projects, [project])
         store.remove("a" * 12)
         self.assertEqual(json.loads(path.read_text()), [])
+
+    def test_rename_moves_id_and_path(self):
+        path = self.config_dir / "projects.json"
+        store = ocdash.Store(path)
+        store.add({"id": "a" * 12, "path": "/p", "port": 1234})
+        store.rename("a" * 12, "b" * 12, "/q")
+        self.assertEqual(store.projects,
+                         [{"id": "b" * 12, "path": "/q", "port": 1234}])
+        self.assertEqual(json.loads(path.read_text())[0]["path"], "/q")
 
     def test_legacy_password_field_is_dropped(self):
         path = self.config_dir / "projects.json"
@@ -193,6 +203,117 @@ class AppTests(CaseWithConfig):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]
         self.assertEqual(self.app.log_tail(pid), {"log": ""})
+
+
+class MoveTests(CaseWithConfig):
+    """The dashboard's move/rename action: it stops the server, moves the folder
+    on disk and follows it in the project list."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = self.make_dir("proj")
+        self.info = self.app.add_project(str(self.directory))
+        self.pid = self.info["id"]
+
+    def test_rename_keeps_data_and_port(self):
+        marker = self.directory / ".opencode-local" / "marker"
+        marker.write_text("keep me")
+        target = self.base / "work" / "renamed"
+        info = self.app.move_project(self.pid, str(target))
+        self.assertEqual(info["path"], str(target.resolve()))
+        self.assertEqual(info["name"], "renamed")
+        self.assertFalse(self.directory.exists())
+        self.assertTrue((target / ".opencode-local" / "marker").exists())
+        self.assertEqual(info["port"], self.info["port"])
+        self.assertEqual([p["path"] for p in self.app.store.projects],
+                         [str(target.resolve())])
+        self.assertEqual(info["id"], ocdash.project_id(str(target.resolve())))
+        self.assertNotEqual(info["id"], self.pid)
+
+    def test_move_into_a_subfolder(self):
+        destination = self.directory.parent / "dest"
+        destination.mkdir()
+        target = destination / "proj"
+        info = self.app.move_project(self.pid, str(target))
+        self.assertEqual(info["path"], str(target.resolve()))
+        self.assertTrue((target / ".opencode-local").is_dir())
+
+    def test_move_carries_the_log_over(self):
+        log = ocdash.LOG_DIR / f"{self.pid}.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("server output")
+        target = self.base / "work" / "renamed"
+        info = self.app.move_project(self.pid, str(target))
+        self.assertFalse(log.exists())
+        self.assertEqual((ocdash.LOG_DIR / f"{info['id']}.log").read_text(),
+                         "server output")
+
+    def test_move_to_the_same_path_is_a_noop(self):
+        info = self.app.move_project(self.pid, str(self.directory.resolve()))
+        self.assertEqual(info["path"], self.info["path"])
+        self.assertTrue(self.directory.is_dir())
+
+    def test_move_rejects_an_existing_target(self):
+        existing = self.make_dir("taken")
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project(self.pid, str(existing))
+        self.assertTrue(self.directory.is_dir())
+
+    def test_move_rejects_outside_the_roots(self):
+        outside = self.base / "outside"
+        outside.mkdir()
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project(self.pid, str(outside / "proj"))
+        self.assertTrue(self.directory.is_dir())
+
+    def test_move_rejects_a_hidden_name(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project(self.pid, str(self.base / "work" / ".hidden"))
+
+    def test_move_rejects_a_relative_path(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project(self.pid, "relative/name")
+
+    def test_move_rejects_moving_into_itself(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project(self.pid, str(self.directory / "inner"))
+
+    def test_move_refuses_while_locked(self):
+        lock = occommon.acquire_lock(self.directory / ".opencode-local", "tui")
+        try:
+            with self.assertRaises(ocdash.UserError):
+                self.app.move_project(self.pid, str(self.base / "work" / "renamed"))
+        finally:
+            lock.release()
+        self.assertTrue(self.directory.is_dir())
+
+    def test_move_refuses_while_its_own_server_runs(self):
+        # This dashboard's server holds the same lock (mode "server"), so an open
+        # project cannot be moved out from under it either.
+        lock = occommon.acquire_lock(self.directory / ".opencode-local", "server")
+        try:
+            with self.assertRaises(ocdash.UserError):
+                self.app.move_project(self.pid, str(self.base / "work" / "renamed"))
+        finally:
+            lock.release()
+        self.assertTrue(self.directory.is_dir())
+
+    def test_move_drops_a_finished_run(self):
+        run = ocdash.Run(None, "pw")
+        run.state = "stopped"
+        self.app.manager.runs[self.pid] = run
+        info = self.app.move_project(self.pid, str(self.base / "work" / "renamed"))
+        self.assertNotIn(self.pid, self.app.manager.runs)
+        self.assertNotIn(info["id"], self.app.manager.runs)
+
+    def test_move_missing_directory(self):
+        shutil.rmtree(self.directory)
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project(self.pid, str(self.base / "work" / "renamed"))
+
+    def test_move_unknown_project(self):
+        with self.assertRaises(ocdash.UserError):
+            self.app.move_project("0" * 12, str(self.base / "work" / "renamed"))
 
 
 class TranscriptTests(CaseWithConfig):
@@ -369,6 +490,25 @@ class HttpTests(CaseWithConfig):
 
     def test_unknown_transcript_link_is_404(self):
         self.assertEqual(self.raw("GET", "/transcript/" + "a" * 22)[0], 404)
+
+    def test_move_through_http(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        target = str((self.base / "work" / "renamed").resolve())
+        payload = json.dumps({"path": target}).encode()
+        status, body, _ = self.raw(
+            "POST", f"/api/projects/{pid}/move",
+            {"Authorization": "Bearer secret", "Content-Type": "application/json",
+             "Content-Length": str(len(payload))}, payload)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["path"], target)
+
+    def test_move_is_post_only(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        status = self.raw("GET", f"/api/projects/{pid}/move",
+                          {"Authorization": "Bearer secret"})[0]
+        self.assertEqual(status, 404)
 
     def test_transcript_tools_toggle_through_http(self):
         pid, sid = self._project_with_db()

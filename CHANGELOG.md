@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A dashboard **Move** action that moves or renames a project's folder: it moves
+  the folder on disk and follows it in the list, so the manual stop / remove /
+  re-add dance is no longer needed. The project's
+  `<project>/.opencode-local/` data (sessions, settings, stable port) moves with
+  it, and the stored path and the id derived from it are updated. **Move** is
+  disabled while the project is open, with a tooltip saying why, and accepts only
+  destinations inside `roots`.
+
 ## [0.5.0] - 2026-12-14
 
 ### Changed

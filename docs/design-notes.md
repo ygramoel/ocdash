@@ -125,6 +125,29 @@ where `flock` works (ordinary local storage). It does not stop someone running
 `opencode` by hand in the project. The dashboard reads the lock to show
 "in use by …" and disables **Open** for that project.
 
+### Moving or renaming a project
+
+The dashboard's **Move** action does the whole move safely: it refuses while the
+lock is held (this dashboard's own server, a terminal session, or another
+launcher), renames or moves the folder with `os.rename`, and updates the stored
+entry. The button is disabled for an open project, so the refusal is a backstop
+rather than something the user runs into after filling the dialog. Two details
+follow from the rest of the design:
+
+- The project's data is inside the folder (`<project>/.opencode-local/`), so
+  sessions, settings, the snapshot store and the saved port all travel with it.
+  Only the list's `path` changes, and with it the `id` — a `sha256(path)` prefix
+  — so the server log is renamed to the new id to stay with the project.
+- Server state is keyed by that id, so the move holds the store's lock while it
+  swaps the id and path, and any finished run is dropped from the run map. Nothing
+  holds the folder open (that is what the lock guarantees), so a failed move
+  leaves it where it was.
+
+A destination is validated like a new project (inside `roots`, not under a
+hidden folder) but must *not* already exist: unlike **Add**, only the target's
+parent has to be a real folder, so a plain rename works. A cross-filesystem move
+(`EXDEV`) falls back to `shutil.move`, which copies and removes.
+
 ### Snapshots capture the work tree
 
 OpenCode's undo/revert feature keeps a separate Git object database under

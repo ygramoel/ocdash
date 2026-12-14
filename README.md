@@ -7,7 +7,7 @@
 ocdash is a small, standard-library-only Python tool that starts
 [OpenCode](https://opencode.ai) inside a [Fence](https://github.com/fencesandbox/fence)
 sandbox, one server per project, and gives you a local browser dashboard to
-add, open, stop and remove projects. Each project keeps its own OpenCode data,
+add, open, stop, move and remove projects. Each project keeps its own OpenCode data,
 settings, caches and sessions inside the project folder, so one project's agent
 cannot read another project's files or conversations. A single project can also
 be run from the terminal (the TUI) in the same sandbox.
@@ -56,7 +56,7 @@ account of what this does and does not protect.
 ```
    your browser ──▶ ocdash dashboard (127.0.0.1:8750)
    your terminal ─▶ octui.py [project]  (or ocweb.py)
-                          │  add / open / stop / remove
+                          │  add / open / stop / move / remove
                           │  (one server per project; one TUI per project)
           ┌───────────────▼───────────────────────────────────────┐
           │  bwrap --dev-bind / / --tmpfs /tmp                    │
@@ -77,7 +77,7 @@ account of what this does and does not protect.
 
 | File | What it does |
 |------|--------------|
-| `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, opens the browser already logged in, and shows logs, per-run credentials and session transcripts (HTML or PDF). |
+| `ocdash.py` | Local dashboard. Lists projects, starts/stops their sandboxed servers, moves or renames a project's folder, opens the browser already logged in, and shows logs, per-run credentials and session transcripts (HTML or PDF). |
 | `ocweb.py` | Single-project browser launcher, for use from the command line. Shares the same sandbox launch and storage layout as the dashboard. |
 | `octui.py` | Single-project terminal (TUI) launcher. Runs OpenCode's TUI with a private server in the same sandbox and storage layout. |
 | `octranscript.py` | Render a project's OpenCode session as Markdown, HTML or PDF from the command line. Shares its database reading and rendering with the dashboard's **Transcript** action. |
@@ -116,6 +116,22 @@ background service.
   kernel when it exits, so there is no stale lock to clear.
 - **Fail closed.** OpenCode is only ever started through Fence. A missing or
   broken policy makes the start fail; there is no unsandboxed fallback.
+
+### Moving or renaming a project
+
+The dashboard's **Move** action is the supported way to move or rename a
+project's folder. It moves the folder on disk and follows it in the list, so none
+of the manual steps are missed. Because the project's data lives in
+`<project>/.opencode-local/`, its sessions, settings and stable port move with
+it. **Move** is disabled while the project is open — its server running, a
+terminal session in `octui.py`, or another launcher — with a tooltip saying why;
+stop it first. It accepts only destinations inside your `roots`. A move across
+filesystems copies the folder instead of renaming it.
+
+Doing it by hand also works: stop the project, **Remove** it from the dashboard
+without deleting its data, move the folder, then **Add project…** again. The
+stored path points at the old location until you re-add it, so the entry shows
+"missing" in between.
 
 ## Requirements
 
