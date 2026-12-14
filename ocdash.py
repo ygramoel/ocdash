@@ -1073,7 +1073,7 @@ function render(state) {
       el("div", { class: "actions" },
         (p.in_use
           ? el("button", { class: "btn primary", disabled: true, title: "This project is already open in " + lockWhat }, "Open")
-          : el("a", { class: "btn primary", href: "/open/" + p.id, target: "_blank", rel: "noopener", title: "Open the project in a new tab, starting its server if it is not running" }, "Open")),
+          : el("a", { class: "btn primary", href: "/open/" + p.id, target: "ocdash-" + p.id, title: "Open the project, reusing its tab if already open and starting its server if it is not running" }, "Open")),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
         el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),
@@ -1324,6 +1324,11 @@ main{max-width:30rem;padding:1rem;text-align:center}
 </main>
 <script>
 "use strict";
+// The dashboard opens this page by name (target "ocdash-<id>") so that a later
+// Open reuses the tab instead of piling up connections. Keep the opener
+// relation: the browser only lets the dashboard re-target this window by name
+// (across origins) while the dashboard is still its opener, so we must not null
+// window.opener here.
 const id = location.pathname.split("/")[2];
 const say = (text) => { document.getElementById("msg").textContent = text; };
 

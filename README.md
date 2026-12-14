@@ -161,7 +161,8 @@ See [Troubleshooting](#troubleshooting).
    It opens `http://127.0.0.1:8750/` and creates
    `~/.config/ocweb/config.json` on first run.
 5. Click **Add project…**, pick a folder under an allowed root, then **Open**.
-   The first Open starts the project's sandboxed server and opens it in a new tab.
+   The first Open starts the project's sandboxed server and opens it in a tab;
+   later Opens reuse that tab.
 
 For a single project from the shell:
 
@@ -302,6 +303,14 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
   from the dashboard, or delete `<project>/.opencode-local/port` to pick a new one.
 - **Blank or stale OpenCode tab** — the web UI does not keep credentials across a
   reload. Go back to the dashboard and click **Open** for a fresh link.
+- **"Can't reach this server" after opening a second tab** — the dashboard serves
+  one server per project, but a browser allows only about six connections to one
+  origin, and an OpenCode tab keeps several open (the event stream and per-session
+  streams). Two tabs of the same project can exhaust that, and the next tab's
+  requests hang until OpenCode reports the server unreachable. **Open** reuses the
+  project's tab, so keep to one tab per project; different projects use different
+  ports and do not interfere. Closing a surplus tab frees the connections, and
+  the waiting tab recovers on its own.
 - **Start fails** — open **Log** in the dashboard; a Fence policy error appears there.
 - **`octui.py` says it needs a terminal** — run it from an interactive shell,
   not from a script or a tool that captures output.

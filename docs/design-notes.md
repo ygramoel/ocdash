@@ -295,6 +295,11 @@ build, so it was deferred.
   against actively malicious code.
 - Hiding OpenCode's project/server selector is a UI simplification, not access
   control.
+- A browser allows only about six connections to a single origin, and an OpenCode
+  tab keeps several open (the event stream and per-session streams). The dashboard
+  reuses a project's tab on each **Open**, but two tabs of the same project can
+  still exhaust the limit, after which a further tab's requests hang and OpenCode
+  reports the server unreachable. See the README's troubleshooting entry.
 - The TUI's private server and a browser server for the same project would open
   the same SQLite database; the per-project lock (Part 1) now prevents running
   both at once.

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The dashboard's **Open** now reuses the project's tab instead of opening a new
+  one every time. A browser allows only about six connections to a single origin,
+  and an OpenCode tab keeps several open (the event stream and per-session
+  streams), so a second tab of the same project could exhaust the limit and leave
+  a further tab stuck on OpenCode's "Can't reach this server". Different projects
+  still open in their own tabs. See the README's troubleshooting entry.
+
 ## [0.4.0] - 2026-12-12
 
 ### Added
