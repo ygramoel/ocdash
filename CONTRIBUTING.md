@@ -69,6 +69,12 @@ run on demand from the repository's Actions tab. The smoke layer is not run
 there — it needs the real Fence and a sandbox — so run it locally when you change
 the sandbox launch.
 
+Releasing: pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which
+runs the fast layer once more and then publishes a GitHub Release titled `vX.Y.Z`
+with that version's section from [CHANGELOG.md](CHANGELOG.md) as its notes (the
+same body the manual `gh release create` produced). It can also be run on demand
+for a tag that already exists.
+
 ## Pull requests
 
 1. Fork the repository and branch off `main`.
