@@ -164,6 +164,17 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(moved_host, host)
         self.assertEqual(occommon.read_metadata(host)["path"], str(target.resolve()))
 
+    def test_set_policy_text_validates_and_writes(self):
+        self.assertIsNone(occommon.policy_path(self.project))  # no id yet
+        occommon.set_policy_text(
+            self.project, '{"network": {"allowedDomains": ["x.example"]}}')
+        path = occommon.policy_path(self.project)
+        self.assertTrue(path.is_file())
+        self.assertEqual(occommon.read_policy_entries(path)["allowedDomains"],
+                         ["x.example"])
+        with self.assertRaises(PolicyError):
+            occommon.set_policy_text(self.project, "{ not json")
+
 
 class PolicyTests(unittest.TestCase):
     def setUp(self):
@@ -200,6 +211,14 @@ class PolicyTests(unittest.TestCase):
                         '  "network": {"allowedDomains": ["x.example"]}\n}\n')
         self.assertEqual(occommon.read_policy_entries(path)["allowedDomains"],
                          ["x.example"])
+
+    def test_empty_entries_write_the_self_documenting_template(self):
+        path = self.host / occommon.HOST_POLICY_FILE
+        occommon.write_policy_entries(path, occommon.empty_policy())
+        text = path.read_text()
+        self.assertIn("allowRead", text)
+        self.assertIn("//", text)
+        self.assertEqual(occommon.read_policy_entries(path), occommon.empty_policy())
 
     def test_compose_adds_deny_write_and_merges_shared_domains(self):
         occommon.write_policy_entries(

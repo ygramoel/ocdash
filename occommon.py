@@ -417,6 +417,32 @@ def tui_command(settings, sync_fd=None, expose=()):
 # named in the generated policy's denyWrite.
 
 
+# Written when a project has no personal entries yet, so the file documents the
+# three things a project can add. Whole-line comments and empty arrays only.
+POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not shared with clones.
+// Whole-line // comments are allowed; trailing commas are not.
+//
+// These entries are merged onto your common Fence config
+// (~/.config/fence/fence.json) with Fence's merge rules: the list fields below
+// are appended and deduplicated, so you add only what is missing.
+{
+  "filesystem": {
+    "allowRead": [
+      // one path per line
+    ],
+    "allowWrite": [
+      // one path per line
+    ]
+  },
+  "network": {
+    "allowedDomains": [
+      // one domain per line
+    ]
+  }
+}
+"""
+
+
 def empty_policy():
     return {"allowRead": [], "allowWrite": [], "allowedDomains": []}
 
@@ -583,7 +609,11 @@ def read_policy_entries(path):
 
 
 def write_policy_entries(path, entries):
-    """Write a personal policy file (the host-side policy.jsonc)."""
+    """Write the host-side personal policy (policy.jsonc). With no entries the
+    commented template is written instead, so the file documents itself."""
+    if not (entries["allowRead"] or entries["allowWrite"] or entries["allowedDomains"]):
+        write_private_file(Path(path), POLICY_TEMPLATE)
+        return
     document = {}
     filesystem = {}
     if entries["allowRead"]:
@@ -759,6 +789,32 @@ def policy_path(project):
     if project_id is None:
         return None
     return host_dir(project_id) / HOST_POLICY_FILE
+
+
+def settings_path(project):
+    """The generated effective policy file for a project, or None."""
+    project_id = read_project_id(Path(project) / PRIVATE_NAME)
+    if project_id is None:
+        return None
+    return host_dir(project_id) / HOST_POLICY_GENERATED
+
+
+def set_policy_text(project, text):
+    """Write the personal policy verbatim, after validating it as JSONC. Backs
+    the dashboard's in-place editor; equivalent to a hand edit."""
+    if not isinstance(text, str):
+        raise PolicyError("the policy must be text")
+    try:
+        data = json.loads(_strip_line_comments(text))
+    except ValueError as exc:
+        raise PolicyError(f"invalid policy: {exc}")
+    if not isinstance(data, dict):
+        raise PolicyError("the policy must be a JSON object")
+    project = Path(project)
+    ensure_private(project)
+    _, host = sync_identity(project)
+    write_private_file(host / HOST_POLICY_FILE, text.rstrip("\n") + "\n")
+    return text
 
 
 def shared_domains_present(project):

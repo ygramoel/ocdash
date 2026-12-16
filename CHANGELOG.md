@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   project's id lives in `<project>/.opencode-local/project-id`; the host records
   its path, so a filesystem copy is forked to a new id while a move keeps it.
 - The derived `<project>/opencode.json` now also carries an `instructions` entry
-  pointing at `.opencode-local/enforced-policy.md`, a short snapshot of the
-  resolved policy, so the agent can see what it may access.
+  pointing at the host-side snapshot of the resolved policy (exposed to the
+  sandbox read-only), so the agent can see what it may access.
 - See [`docs/design-host-side-policy.md`](docs/design-host-side-policy.md).
 
 ### Added
@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The resolved-policy snapshot is written host-side and exposed to the sandbox
   read-only (`fence --expose-host-path`), so the agent can read it but not tamper
   with it; the derived `opencode.json` points its `instructions` at it.
+- The dashboard Config dialog is more approachable: a collapsible **What is
+  this?** explanation, the project name and path, an editable policy field (a
+  commented template when the project has no entries yet), a renamed **Show
+  resolved rules** action, and an **Open in editor** action that waits for the
+  editor and refreshes the field. While a project's server runs with an older
+  policy, its row shows `policy changed — Stop, then Open to apply`.
 
 ## [0.6.0] - 2026-12-14
 

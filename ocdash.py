@@ -64,6 +64,7 @@ STARTUP_TIMEOUT = 30
 MAX_BODY = 64 * 1024
 LOG_TAIL_BYTES = 20000
 TRANSCRIPT_TTL = 600  # seconds a generated transcript stays downloadable
+EDITOR_TIMEOUT = 600  # seconds to wait for the editor to close
 
 
 def _ascii_name(text):
@@ -133,6 +134,14 @@ def editor_command(path):
     if shutil.which("xdg-open"):
         return ["xdg-open", str(path)]
     return None
+
+
+def digest(path):
+    """A content hash of a file, or None if it cannot be read."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
 
 
 def project_id(path):
@@ -249,6 +258,7 @@ class Run:
         self.state = "starting"  # starting, running, stopped, failed
         self.error = None
         self.warning = None  # e.g. the base policy does not allow writing
+        self.settings_digest = None  # digest of the policy the sandbox read
         self.stopping = False
         self.project_lock = None  # occommon.ProjectLock, held while running
 
@@ -286,6 +296,10 @@ class Manager:
         # If we are not the one running it, report a lock held by another tool
         # (a terminal session, or ocdash.py / ocweb.py in another process).
         in_use = None if active else occommon.lock_status(path / PRIVATE_NAME)
+        # A running server keeps the policy it started with; if the generated
+        # policy has changed since, the change is not applied yet.
+        changed = bool(active and run.settings_digest is not None
+                       and digest(occommon.settings_path(path)) != run.settings_digest)
         return {
             "id": project["id"],
             "name": path.name or str(path),
@@ -296,6 +310,7 @@ class Manager:
             "state": state,
             "error": error,
             "warning": warning,
+            "changed": changed,
             "in_use": in_use,
         }
 
@@ -359,6 +374,7 @@ class Manager:
                 raise UserError(f"could not start Fence: {exc}")
             run = Run(proc, password)
             run.warning = warning
+            run.settings_digest = digest(settings)
             run.project_lock = project_lock
             self.runs[project["id"]] = run
         threading.Thread(target=self._watch, args=(project, run), daemon=True).start()
@@ -682,6 +698,14 @@ class App:
         entries = occommon.read_personal_policy(path)
         metadata = occommon.read_project_metadata(path)
         host_policy = occommon.policy_path(path)
+        text = None
+        if host_policy is not None and host_policy.is_file() and not host_policy.is_symlink():
+            try:
+                text = host_policy.read_text()
+            except OSError:
+                text = None
+        if text is None:
+            text = occommon.POLICY_TEMPLATE
         return {
             "status": occommon.policy_status(path),
             "opencode": occommon.opencode_status(path),
@@ -692,11 +716,14 @@ class App:
             "shared_present": occommon.shared_domains_present(path),
             "migrated_from": metadata.get("migrated_from"),
             "policy_path": str(host_policy) if host_policy else None,
+            "policy_text": text,
         }
 
     def set_policy(self, pid, body):
         project = self.find(pid)
         path = Path(project["path"])
+        if "policy_text" in body:
+            occommon.set_policy_text(path, body.get("policy_text"))
         if any(key in body for key in ("allow_read", "allow_write", "allow_domains")):
             occommon.set_personal_policy(path, body.get("allow_read"),
                                          body.get("allow_write"),
@@ -742,10 +769,21 @@ class App:
         if command is None:
             raise UserError(f"no editor found; set $EDITOR or open {policy} yourself")
         try:
-            subprocess.Popen(command, start_new_session=True)
+            proc = subprocess.Popen(command, start_new_session=True)
         except OSError as exc:
             raise UserError(f"could not open the editor: {exc.strerror or exc}")
-        return {"path": str(policy), "command": " ".join(command)}
+        still_open = False
+        try:
+            proc.wait(timeout=EDITOR_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            still_open = True
+        text = None
+        try:
+            text = policy.read_text()
+        except OSError:
+            pass
+        return {"path": str(policy), "command": " ".join(command),
+                "policy_text": text, "still_open": still_open}
 
     def transcript_sessions(self, pid):
         """List the sessions in a project's own OpenCode database."""
@@ -1051,6 +1089,11 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
 .pol-item{display:flex;justify-content:space-between;align-items:center;gap:.5rem;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:.25rem .5rem}
 .pol-item span{overflow-wrap:anywhere;font-size:.9rem;min-width:0}
 .pol-warn{border:1px solid var(--bad);color:var(--bad);border-radius:8px;padding:.5rem .7rem;margin:.5rem 0;font-size:.9rem}
+textarea{width:100%;min-height:11rem;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:.5rem;white-space:pre;overflow:auto;resize:vertical}
+details{margin:.6rem 0}
+summary{cursor:pointer;color:var(--accent);font-weight:600}
+.help{margin:.4rem 0 .2rem 1.1rem;padding:0;color:var(--muted);font-size:.9rem}
+.help li{margin:.25rem 0}
 </style>
 </head>
 <body>
@@ -1124,17 +1167,29 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
 
 <dialog id="policy">
   <div class="crumb" id="pol-title"></div>
-  <p class="empty">Extra access for this project is edited on the host, in the file below, so the agent can never rewrite the policy that confines it. The derived opencode.json is written for you. Changes take effect when the project's server is restarted: use Stop, then Open.</p>
-  <div id="pol-warn" class="pol-warn" hidden></div>
+  <p class="path" id="pol-projpath"></p>
+  <p class="empty">Extra access for this project, on top of your common Fence config. Edit it below, or with <b>Open in editor</b>; changes apply after <b>Stop</b>, then <b>Open</b>.</p>
   <p class="empty">Policy file: <code id="pol-path">…</code></p>
+  <details id="pol-help">
+    <summary>What is this?</summary>
+    <ul class="help">
+      <li>A project can add <b>extra access</b> on top of the common Fence config (<code>~/.config/fence/fence.json</code>): extra read-only paths, extra read-write paths, and extra web domains.</li>
+      <li>The policy file is stored <b>outside the project</b>, so it is never committed or shared through git, and the agent cannot rewrite it.</li>
+      <li>Extra <b>domains</b> can optionally be <b>shared through git</b> (the toggle below); those live in <code>.ocdash/shared-domains.jsonc</code> in the project.</li>
+      <li>So Fence's extra access is not blocked by OpenCode, ocdash also writes a matching <code>opencode.json</code> in the project, which OpenCode picks up automatically.</li>
+      <li>Entries are merged onto the common config with Fence's merge rules: the list fields are appended and deduplicated, and other keys you add merge the same way.</li>
+    </ul>
+  </details>
   <label class="toggle"><input type="checkbox" id="pol-share"> Use shared domains from <code>.ocdash/shared-domains.jsonc</code></label>
   <p class="empty" id="pol-share-note" hidden></p>
+  <textarea id="pol-text" spellcheck="false" aria-label="Policy file contents"></textarea>
+  <div id="pol-warn" class="pol-warn" hidden></div>
   <div class="err" id="pol-err"></div>
   <pre id="pol-resolved" hidden></pre>
   <div class="foot">
     <button id="pol-close">Close</button>
     <button id="pol-edit">Open in editor</button>
-    <button id="pol-verify">Verify</button>
+    <button id="pol-verify">Show resolved rules</button>
     <button id="pol-save" class="primary">Save</button>
   </div>
 </dialog>
@@ -1209,10 +1264,11 @@ function render(state) {
       : "";
     const lockNote = p.in_use ? " · in use by " + lockWhat : "";
     const warnNote = p.warning ? " · " + p.warning : "";
+    const changedNote = p.changed ? " · policy changed — Stop, then Open to apply" : "";
     const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
-      : p.state) + polNote + ocNote + lockNote + warnNote;
+      : p.state) + polNote + ocNote + lockNote + warnNote + changedNote;
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
     list.append(el("li", {},
@@ -1402,15 +1458,23 @@ $("mv-go").onclick = async () => {
 };
 
 let polId = null;
+let polOriginal = "";
 
-$("pol-close").onclick = () => $("policy").close();
+$("pol-close").onclick = () => {
+  if ($("pol-text").value !== polOriginal &&
+      !confirm("Discard the unsaved changes to the policy?")) return;
+  $("policy").close();
+};
 
 async function showPolicy(p) {
   try {
     const d = await api("/api/projects/" + p.id + "/policy");
     polId = p.id;
-    $("pol-title").textContent = p.name + " – project config";
+    $("pol-title").textContent = p.name + " – project policy";
+    $("pol-projpath").textContent = p.path;
     $("pol-path").textContent = d.policy_path || "(created when you first open or save)";
+    $("pol-text").value = d.policy_text || "";
+    polOriginal = $("pol-text").value;
     $("pol-share").checked = !!d.share_domains;
     const notes = [];
     if (d.migrated_from) {
@@ -1445,7 +1509,10 @@ $("pol-save").onclick = async () => {
   $("pol-err").textContent = "";
   try {
     const d = await api("/api/projects/" + polId + "/policy",
-                        { share_domains: $("pol-share").checked });
+                        { policy_text: $("pol-text").value,
+                          share_domains: $("pol-share").checked });
+    $("pol-text").value = d.policy_text || $("pol-text").value;
+    polOriginal = $("pol-text").value;
     $("pol-path").textContent = d.policy_path || $("pol-path").textContent;
     $("pol-err").textContent = "Saved. To apply: if the server is running, Stop it, then Open the project.";
   } catch (e) { $("pol-err").textContent = e.message; }
@@ -1453,11 +1520,19 @@ $("pol-save").onclick = async () => {
 
 $("pol-edit").onclick = async () => {
   $("pol-err").textContent = "";
+  $("pol-edit").disabled = true;
   try {
     const d = await api("/api/projects/" + polId + "/policy/edit", {});
+    if (d.policy_text != null) {
+      $("pol-text").value = d.policy_text;
+      polOriginal = d.policy_text;
+    }
     $("pol-path").textContent = d.path;
-    $("pol-err").textContent = "Opened in: " + d.command + ". Reopen the project (Stop, then Open) to apply Fence changes.";
+    $("pol-err").textContent = d.still_open
+      ? "The editor is still open; reopen this dialog to see the result."
+      : "Edited with " + d.command + ". Reopen the project (Stop, then Open) to apply Fence changes.";
   } catch (e) { $("pol-err").textContent = e.message; }
+  finally { $("pol-edit").disabled = false; }
 };
 
 $("pol-verify").onclick = async () => {

@@ -263,6 +263,33 @@ class AppTests(CaseWithConfig):
         self.assertTrue(popen.called)
         self.assertTrue(result["path"].endswith("policy.jsonc"))
         self.assertEqual(result["command"], "true " + result["path"])
+        self.assertIsNotNone(result["policy_text"])
+        self.assertFalse(result["still_open"])
+
+    def test_policy_text_is_returned_and_saved(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        # Before anything is saved, the dialog shows the template.
+        self.assertIn("allowRead", self.app.policy(pid)["policy_text"])
+        saved = self.app.set_policy(pid, {"policy_text": json.dumps(
+            {"network": {"allowedDomains": ["saved.example"]}})})
+        self.assertEqual(saved["allow_domains"], ["saved.example"])
+        self.assertIn("saved.example", saved["policy_text"])
+        with self.assertRaises(occommon.OcError):
+            self.app.set_policy(pid, {"policy_text": "{ not json"})
+
+    def test_changed_flag_when_the_policy_moved_on_from_the_run(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        occommon.write_project_files(Path(directory))
+        run = ocdash.Run(None, "pw")
+        run.state = "running"
+        run.settings_digest = ocdash.digest(
+            occommon.settings_path(Path(directory)))
+        self.app.manager.runs[pid] = run
+        self.assertFalse(self.app.manager.info(self.app.find(pid))["changed"])
+        self.app.set_policy(pid, {"allow_domains": ["new.example"]})
+        self.assertTrue(self.app.manager.info(self.app.find(pid))["changed"])
 
     def test_log_tail_without_a_log_is_empty(self):
         directory = self.make_dir("proj")

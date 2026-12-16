@@ -286,14 +286,14 @@ it; if the exposure fails, the `instructions` entry is skipped harmlessly.
 
 ## Dashboard changes
 
-- **Config dialog**: scaffold `policy.jsonc` and, on demand,
-  `.ocdash/shared-domains.jsonc` if missing; show both paths; the shared-domains
-  toggle; **Verify** runs `fence config show --settings <host>/fence.jsonc`;
-  remove the read/write/domain form.
-- **Editing**: the dialog shows the host policy path and an **Open in editor**
-  action that runs `$VISUAL`/`$EDITOR` on the host (falling back to `xdg-open`).
-- **Status labels**: replace "unmanaged/shadowed `fence.json`" with share state
-  and snapshot freshness.
+- **Config dialog**: shows the project name and path and the host policy path; an
+  editable text field with the current `policy.jsonc` (a commented template when
+  empty); a **Use shared domains** toggle; **Open in editor**
+  (`$VISUAL`/`$EDITOR`, else `xdg-open`; waits for the editor, then refreshes);
+  and **Show resolved rules** (`fence config show --settings`). The old
+  read/write/domain form is gone.
+- **Status labels**: show share state and a `policy changed — Stop, then Open`
+  marker when the running server's policy is older than the file on disk.
 - **Lifecycle**: `move_project` updates `project.json` in place (id unchanged);
   `remove_project(delete_data=True)` also removes the host directory.
 - **CLI flags**: `ocweb.py` / `octui.py` `--allow-read` / `--allow-write` /
