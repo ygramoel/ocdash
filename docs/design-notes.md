@@ -316,6 +316,18 @@ build, so it was deferred.
 - The agent can read and modify its own project's database and session history.
 - Fence is described by its authors as defense-in-depth, not a hard boundary
   against actively malicious code.
+- A session cannot create a nested sandbox, and this is settled — do not try to
+  make it work. Running `bwrap`/`fence` (or `unshare`) inside a session fails
+  because of two of the outer sandbox's layers: Landlock allows writes only under
+  the project and `/tmp`, so a nested user namespace cannot write its
+  `/proc/self/uid_map` (`bwrap: setting up uid map: Permission denied`), and
+  Fence's seccomp filter denies `mount` (also `umount2`/`pivot_root`);
+  `unshare`/`nsenter` are additionally on Fence's default command-deny list.
+  Nested user namespaces are fine in the kernel itself — it is these layers that
+  stop it. Consequently, anything that launches the real `bwrap`/`fence` must run
+  on the host; the end-to-end tests are in `tests/test_smoke_host.py` and skip
+  themselves inside a session (`FENCE_SANDBOX=1`). See also
+  `tests/README.md`, "Why a host-only layer exists".
 - Hiding OpenCode's project/server selector is a UI simplification, not access
   control.
 - A browser allows only about six connections to a single origin, and an OpenCode
