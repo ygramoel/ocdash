@@ -242,6 +242,10 @@ cmd = occommon.server_command(port, settings, lock.sandbox_fd())
 **deleted**: ocdash never writes the project's Fence config, so there is nothing
 to "step aside" for.
 
+If the resolved policy does not grant write access to the project (a base config
+without `allowWrite: ["."]`), the launchers print a warning and the dashboard
+shows it on the project row (`occommon.project_write_warning`).
+
 ## Resolved snapshot (requirement 4)
 
 The generated `opencode.json` gains an `instructions` entry:
@@ -261,11 +265,10 @@ the user's `AGENTS.md`. The snapshot is built from the **resolved** policy
 actually enforced — including the base's `denyRead`, defaults and command denies
 that the input files do not show.
 
-The snapshot is **advisory**: the agent can rewrite it, which only misleads
-itself, so it needs no write protection. If tamper-resistance is wanted later,
-generate the summary host-side and expose it read-only with
-`fence --expose-host-path <host>/enforced-policy.md`, referencing the absolute
-path from `instructions` instead.
+The snapshot is written **host-side** (`<host>/enforced-policy.md`) and exposed
+to the sandbox read-only with `fence --expose-host-path`, referenced by an
+absolute path from `instructions`. The agent can read it but cannot tamper with
+it; if the exposure fails, the `instructions` entry is skipped harmlessly.
 
 ## Opt-in sharing (requirements 2 and 3)
 
@@ -287,9 +290,8 @@ path from `instructions` instead.
   `.ocdash/shared-domains.jsonc` if missing; show both paths; the shared-domains
   toggle; **Verify** runs `fence config show --settings <host>/fence.jsonc`;
   remove the read/write/domain form.
-- **Editing**: reveal the file path (and copy it); in the TUI, offer to open
-  `$EDITOR` **on the host**. The web process is on the host, so host editing is
-  the sanctioned path.
+- **Editing**: the dialog shows the host policy path and an **Open in editor**
+  action that runs `$VISUAL`/`$EDITOR` on the host (falling back to `xdg-open`).
 - **Status labels**: replace "unmanaged/shadowed `fence.json`" with share state
   and snapshot freshness.
 - **Lifecycle**: `move_project` updates `project.json` in place (id unchanged);
@@ -322,12 +324,9 @@ path from `instructions` instead.
 
 ## Open points
 
-1. `allowWrite: ["."]` comes from the base, not from ocdash. If a base omits it,
-   the agent cannot edit the project — worth a startup check that warns.
-2. `fence config show --settings` runs once per open; make a failure non-fatal.
-3. The derived-OpenCode precedence is *measured*, not contractual — keep the
+1. The derived-OpenCode precedence is *measured*, not contractual — keep the
    "audit after OpenCode upgrades" item in `design-notes.md`.
-4. Whether `--settings` also skips other discovery side effects (templates,
+2. Whether `--settings` also skips other discovery side effects (templates,
    hooks) is untested; only config resolution was measured.
 
 ## Implementation checklist

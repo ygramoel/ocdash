@@ -47,6 +47,26 @@ class HelperTests(unittest.TestCase):
             ocdash.new_port(taken)
 
 
+class EditorCommandTests(unittest.TestCase):
+    def test_prefers_visual_then_editor(self):
+        with mock.patch.dict(os.environ, {"VISUAL": "code -w"}, clear=True):
+            self.assertEqual(ocdash.editor_command("/p/x.jsonc"),
+                             ["code", "-w", "/p/x.jsonc"])
+        with mock.patch.dict(os.environ, {"EDITOR": "vi -n"}, clear=True):
+            self.assertEqual(ocdash.editor_command("/p/x.jsonc"),
+                             ["vi", "-n", "/p/x.jsonc"])
+
+    def test_falls_back_to_xdg_open_then_none(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(ocdash.shutil, "which",
+                                  return_value="/usr/bin/xdg-open"):
+            self.assertEqual(ocdash.editor_command("/p/x.jsonc"),
+                             ["xdg-open", "/p/x.jsonc"])
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(ocdash.shutil, "which", return_value=None):
+            self.assertIsNone(ocdash.editor_command("/p/x.jsonc"))
+
+
 class CaseWithConfig(unittest.TestCase):
     """A test case with an isolated dashboard CONFIG_DIR and LOG_DIR."""
 
@@ -233,6 +253,16 @@ class AppTests(CaseWithConfig):
         self.assertEqual(result["allow_domains"], ["example.com"])
         self.assertEqual(result["migrated_from"], "fence.json")
         self.assertTrue(result["policy_path"].endswith("policy.jsonc"))
+
+    def test_edit_policy_runs_the_editor(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        with mock.patch.dict(os.environ, {"VISUAL": "", "EDITOR": "true"}), \
+                mock.patch.object(ocdash.subprocess, "Popen") as popen:
+            result = self.app.edit_policy(pid)
+        self.assertTrue(popen.called)
+        self.assertTrue(result["path"].endswith("policy.jsonc"))
+        self.assertEqual(result["command"], "true " + result["path"])
 
     def test_log_tail_without_a_log_is_empty(self):
         directory = self.make_dir("proj")

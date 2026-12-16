@@ -120,11 +120,15 @@ def main():
     password = secrets.token_hex(24)
     env = occommon.sandbox_env(private, password)
     try:
-        settings = occommon.prepare_project(project)
+        settings, snapshot, resolved = occommon.prepare_project(project)
     except OcError as exc:
         lock.release()
         parser.error(str(exc))
-    cmd = occommon.server_command(port, settings, lock.sandbox_fd())
+    warning = occommon.project_write_warning(resolved, project)
+    if warning:
+        print(f"Warning: {warning}", file=sys.stderr, flush=True)
+    cmd = occommon.server_command(port, settings, lock.sandbox_fd(),
+                                  expose=[snapshot])
     base_url = f"http://127.0.0.1:{port}"
     login_url = occommon.login_url(port, password)
     print(f"Project: {project}", flush=True)

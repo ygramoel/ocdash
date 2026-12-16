@@ -89,11 +89,14 @@ def main():
 
     env = occommon.sandbox_env(private)
     try:
-        settings = occommon.prepare_project(project)
+        settings, snapshot, resolved = occommon.prepare_project(project)
     except OcError as exc:
         lock.release()
         parser.error(str(exc))
-    cmd = occommon.tui_command(settings, lock.sandbox_fd())
+    warning = occommon.project_write_warning(resolved, project)
+    if warning:
+        print(f"Warning: {warning}", file=sys.stderr, flush=True)
+    cmd = occommon.tui_command(settings, lock.sandbox_fd(), expose=[snapshot])
     print(f"Project: {project}", flush=True)
     print(f"Storage: {private}", flush=True)
     print(f"Starting: {' '.join(cmd)}", flush=True)

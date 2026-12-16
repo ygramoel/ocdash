@@ -41,6 +41,7 @@ from pathlib import Path
 import random
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -117,6 +118,21 @@ def in_roots(path, roots):
             if not any(part.startswith(".") for part in relative.parts):
                 return True
     return False
+
+
+def editor_command(path):
+    """A host command to open `path` in the user's editor, or None.
+
+    Prefers $VISUAL/$EDITOR, so a terminal editor works when the dashboard was
+    started from a terminal; otherwise falls back to the desktop handler
+    `xdg-open`."""
+    for name in ("VISUAL", "EDITOR"):
+        value = os.environ.get(name)
+        if value and value.strip():
+            return shlex.split(value) + [str(path)]
+    if shutil.which("xdg-open"):
+        return ["xdg-open", str(path)]
+    return None
 
 
 def project_id(path):
@@ -232,6 +248,7 @@ class Run:
         self.password = password  # fresh for every start, memory only
         self.state = "starting"  # starting, running, stopped, failed
         self.error = None
+        self.warning = None  # e.g. the base policy does not allow writing
         self.stopping = False
         self.project_lock = None  # occommon.ProjectLock, held while running
 
@@ -264,6 +281,7 @@ class Manager:
             run = self.runs.get(project["id"])
             state = run.state if run else "stopped"
             error = run.error if run else None
+            warning = run.warning if run else None
             active = bool(run and run.state in ("starting", "running"))
         # If we are not the one running it, report a lock held by another tool
         # (a terminal session, or ocdash.py / ocweb.py in another process).
@@ -277,6 +295,7 @@ class Manager:
             "exists": path.is_dir(),
             "state": state,
             "error": error,
+            "warning": warning,
             "in_use": in_use,
         }
 
@@ -318,12 +337,16 @@ class Manager:
             # pass_fds keeps the lock fd open in the sandbox, which holds the
             # lock (via `bwrap --sync-fd`) for the server's lifetime.
             try:
-                settings = occommon.prepare_project(path)
+                settings, snapshot, resolved = occommon.prepare_project(path)
             except OcError as exc:
                 project_lock.release()
                 raise UserError(str(exc))
+            warning = occommon.project_write_warning(resolved, path)
+            if warning:
+                print(f"Warning: {warning} ({path})", file=sys.stderr, flush=True)
             env = occommon.sandbox_env(private, password)
-            cmd = occommon.server_command(port, settings, project_lock.sandbox_fd())
+            cmd = occommon.server_command(port, settings, project_lock.sandbox_fd(),
+                                          expose=[snapshot])
             LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
                 with open(LOG_DIR / f"{project['id']}.log", "wb") as log:
@@ -335,6 +358,7 @@ class Manager:
                 project_lock.release()
                 raise UserError(f"could not start Fence: {exc}")
             run = Run(proc, password)
+            run.warning = warning
             run.project_lock = project_lock
             self.runs[project["id"]] = run
         threading.Thread(target=self._watch, args=(project, run), daemon=True).start()
@@ -705,6 +729,24 @@ class App:
         result["opencode"] = self._opencode_document(project)
         return result
 
+    def edit_policy(self, pid):
+        """Open the project's host policy file in the user's editor, on the
+        host. The file is created first if it does not exist yet."""
+        project = self.find(pid)
+        path = Path(project["path"])
+        occommon.write_project_files(path)
+        policy = occommon.policy_path(path)
+        if policy is None:
+            raise UserError("could not resolve the policy file")
+        command = editor_command(policy)
+        if command is None:
+            raise UserError(f"no editor found; set $EDITOR or open {policy} yourself")
+        try:
+            subprocess.Popen(command, start_new_session=True)
+        except OSError as exc:
+            raise UserError(f"could not open the editor: {exc.strerror or exc}")
+        return {"path": str(policy), "command": " ".join(command)}
+
     def transcript_sessions(self, pid):
         """List the sessions in a project's own OpenCode database."""
         project = self.find(pid)
@@ -805,7 +847,7 @@ HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
 
 PROJECT_ACTION = re.compile(
     r"/api/projects/([0-9a-f]{12})/"
-    r"(policy/resolved|policy|login|log|start|stop|remove|move|sessions|transcript)")
+    r"(policy/resolved|policy/edit|policy|login|log|start|stop|remove|move|sessions|transcript)")
 
 TRANSCRIPT_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 TRANSCRIPT_LINK = re.compile(r"/transcript/([A-Za-z0-9_-]{16,64})")
@@ -926,7 +968,8 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             pid, action = match.groups()
             get_only = ("login", "log", "policy/resolved", "sessions")
-            post_only = ("start", "stop", "remove", "move", "transcript")
+            post_only = ("start", "stop", "remove", "move", "transcript",
+                         "policy/edit")
             if (action in get_only and method != "GET") or \
                     (action in post_only and method != "POST"):
                 raise UserError("not found", 404)
@@ -934,6 +977,8 @@ class Handler(BaseHTTPRequestHandler):
                 return app.policy(pid) if method == "GET" else app.set_policy(pid, body)
             if action == "policy/resolved":
                 return app.resolved_policy(pid)
+            if action == "policy/edit":
+                return app.edit_policy(pid)
             project = app.find(pid)
             if action == "login":
                 return app.manager.access(project)
@@ -1088,6 +1133,7 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
   <pre id="pol-resolved" hidden></pre>
   <div class="foot">
     <button id="pol-close">Close</button>
+    <button id="pol-edit">Open in editor</button>
     <button id="pol-verify">Verify</button>
     <button id="pol-save" class="primary">Save</button>
   </div>
@@ -1162,10 +1208,11 @@ function render(state) {
       ? (p.in_use.mode === "tui" ? "a terminal session (octui.py)" : "another server")
       : "";
     const lockNote = p.in_use ? " · in use by " + lockWhat : "";
+    const warnNote = p.warning ? " · " + p.warning : "";
     const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
-      : p.state) + polNote + ocNote + lockNote;
+      : p.state) + polNote + ocNote + lockNote + warnNote;
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
     list.append(el("li", {},
@@ -1401,6 +1448,15 @@ $("pol-save").onclick = async () => {
                         { share_domains: $("pol-share").checked });
     $("pol-path").textContent = d.policy_path || $("pol-path").textContent;
     $("pol-err").textContent = "Saved. To apply: if the server is running, Stop it, then Open the project.";
+  } catch (e) { $("pol-err").textContent = e.message; }
+};
+
+$("pol-edit").onclick = async () => {
+  $("pol-err").textContent = "";
+  try {
+    const d = await api("/api/projects/" + polId + "/policy/edit", {});
+    $("pol-path").textContent = d.path;
+    $("pol-err").textContent = "Opened in: " + d.command + ". Reopen the project (Stop, then Open) to apply Fence changes.";
   } catch (e) { $("pol-err").textContent = e.message; }
 };
 

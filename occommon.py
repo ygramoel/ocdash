@@ -27,7 +27,6 @@ PORT_FILE = "port"
 LOCK_FILE = "lock"
 PROJECT_ID_FILE = "project-id"
 SNAPSHOT_FILE = "enforced-policy.md"
-SNAPSHOT_RELATIVE = f"{PRIVATE_NAME}/{SNAPSHOT_FILE}"
 USERNAME = "opencode"
 POLICY_BASE = "@base"
 
@@ -386,18 +385,25 @@ def sandbox_env(private, password=None):
     return env
 
 
-def server_command(port, settings, sync_fd=None):
+def server_command(port, settings, sync_fd=None, expose=()):
+    extra = []
+    for path in expose:
+        extra += ["--expose-host-path", str(path)]
     return sandbox_prefix(sync_fd) + [
-        "fence", "--settings", str(settings), "-p", str(port), "--",
+        "fence", *extra, "--settings", str(settings), "-p", str(port), "--",
         "opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port),
     ]
 
 
-def tui_command(settings, sync_fd=None):
+def tui_command(settings, sync_fd=None, expose=()):
     # --standalone runs the TUI with a private server, so one terminal is one
     # project: no shared background service, no per-user session database.
+    extra = []
+    for path in expose:
+        extra += ["--expose-host-path", str(path)]
     return sandbox_prefix(sync_fd) + [
-        "fence", "--settings", str(settings), "--", "opencode", "--standalone",
+        "fence", *extra, "--settings", str(settings), "--", "opencode",
+        "--standalone",
     ]
 
 
@@ -655,9 +661,11 @@ def resolved_policy(settings):
     return data if isinstance(data, dict) else None
 
 
-def write_enforced_summary(project, resolved):
-    """An advisory, agent-readable note of the resolved policy (requirement 4).
-    It is not the boundary: the agent may rewrite it, which only misleads it."""
+def write_enforced_summary(host, resolved):
+    """Write an agent-readable note of the resolved policy (requirement 4) and
+    return its path. It lives on the host and is exposed read-only to the
+    sandbox, so the agent cannot tamper with it (see `server_command`'s
+    `expose`)."""
     filesystem = (resolved or {}).get("filesystem") or {}
     network = (resolved or {}).get("network") or {}
     lines = ["# Enforced access for this project", "",
@@ -678,7 +686,36 @@ def write_enforced_summary(project, resolved):
         lines.append("")
     else:
         lines.extend(["The resolved policy could not be read.", ""])
-    write_private_file(Path(project) / PRIVATE_NAME / SNAPSHOT_FILE, "\n".join(lines))
+    path = Path(host) / SNAPSHOT_FILE
+    write_private_file(path, "\n".join(lines))
+    return path
+
+
+NOT_WRITABLE_WARNING = ("the Fence base policy does not grant write access to the "
+                        "project, so the agent cannot edit it; add "
+                        "\"allowWrite\": [\".\"] to the base config")
+
+
+def project_write_warning(resolved, project):
+    """A warning if the resolved policy does not let the agent write the project
+    directory, else None. None also when the policy could not be read."""
+    if not resolved:
+        return None
+    allow = (resolved.get("filesystem") or {}).get("allowWrite") or []
+    project = Path(project).resolve()
+    for raw in allow:
+        if not isinstance(raw, str):
+            continue
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = project / candidate
+        try:
+            candidate = candidate.resolve()
+        except OSError:
+            continue
+        if candidate == project or candidate in project.parents:
+            return None
+    return NOT_WRITABLE_WARNING
 
 
 def _entries_from_document(document):
@@ -781,17 +818,24 @@ def write_project_files(project):
     settings = write_fence_settings(host, document, project)
     try:
         write_opencode_policy(project, _entries_from_document(document),
-                              instructions=[SNAPSHOT_RELATIVE])
+                              instructions=[str(host / SNAPSHOT_FILE)])
     except PolicyError:
         pass  # a hand-written opencode.json(c) is left alone
     return settings
 
 
 def prepare_project(project):
-    """Like write_project_files, and refresh the advisory snapshot."""
+    """Write the project files, resolve the policy and refresh the snapshot.
+
+    Returns ``(settings, snapshot, resolved)``: the path for `fence --settings`,
+    the host snapshot path (expose it read-only with `expose=`), and the parsed
+    `fence config show --settings` output, or None if it could not be read."""
+    project = Path(project)
     settings = write_project_files(project)
-    write_enforced_summary(project, resolved_policy(settings))
-    return settings
+    _, host = sync_identity(project)
+    resolved = resolved_policy(settings)
+    snapshot = write_enforced_summary(host, resolved)
+    return settings, snapshot, resolved
 
 
 def set_personal_policy(project, allow_read, allow_write, allow_domains):

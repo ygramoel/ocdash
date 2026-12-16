@@ -28,6 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved policy, so the agent can see what it may access.
 - See [`docs/design-host-side-policy.md`](docs/design-host-side-policy.md).
 
+### Added
+
+- The dashboard's Config dialog shows the host policy file path and an **Open in
+  editor** action (`$VISUAL`/`$EDITOR`, else `xdg-open`), and a project row warns
+  when the Fence base policy does not let the agent write the project.
+- The resolved-policy snapshot is written host-side and exposed to the sandbox
+  read-only (`fence --expose-host-path`), so the agent can read it but not tamper
+  with it; the derived `opencode.json` points its `instructions` at it.
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

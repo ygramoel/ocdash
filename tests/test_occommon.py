@@ -272,6 +272,21 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue((host2 / occommon.HOST_POLICY_FILE).exists())
 
 
+class WriteWarningTests(unittest.TestCase):
+    def test_warning_when_the_project_is_not_writable(self):
+        self.assertEqual(
+            occommon.project_write_warning(
+                {"filesystem": {"allowWrite": ["/elsewhere"]}}, "/home/j/o/proj"),
+            occommon.NOT_WRITABLE_WARNING)
+
+    def test_no_warning_for_the_project_or_an_ancestor(self):
+        self.assertIsNone(occommon.project_write_warning(
+            {"filesystem": {"allowWrite": ["."]}}, "/home/j/o/proj"))
+        self.assertIsNone(occommon.project_write_warning(
+            {"filesystem": {"allowWrite": ["/home/j/o"]}}, "/home/j/o/proj"))
+        self.assertIsNone(occommon.project_write_warning(None, "/home/j/o/proj"))
+
+
 class OpenCodePolicyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -352,9 +367,9 @@ class OpenCodePolicyTests(unittest.TestCase):
 
     def test_instructions_are_written_and_stay_managed(self):
         occommon.write_opencode_policy(self.project, self.entries(read=["/r"]),
-                                       instructions=[occommon.SNAPSHOT_RELATIVE])
+                                       instructions=["/host/snapshot.md"])
         document = json.loads((self.project / "opencode.json").read_text())
-        self.assertEqual(document["instructions"], [occommon.SNAPSHOT_RELATIVE])
+        self.assertEqual(document["instructions"], ["/host/snapshot.md"])
         self.assertEqual(occommon.opencode_status(self.project), "local")
 
 
@@ -414,6 +429,15 @@ class CommandTests(unittest.TestCase):
                          ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
                           "fence", "--settings", "/tmp/p.jsonc", "--", "opencode",
                           "--standalone"])
+
+    def test_server_command_exposes_read_only_paths(self):
+        cmd = occommon.server_command(1234, "/tmp/p.jsonc",
+                                      expose=["/host/enforced-policy.md"])
+        self.assertEqual(cmd[6:10], ["fence", "--expose-host-path",
+                                     "/host/enforced-policy.md", "--settings"])
+        cmd = occommon.tui_command("/tmp/p.jsonc", expose=["/host/snap.md"])
+        self.assertEqual(cmd[6:10], ["fence", "--expose-host-path",
+                                     "/host/snap.md", "--settings"])
 
 
 class SandboxEnvTests(unittest.TestCase):

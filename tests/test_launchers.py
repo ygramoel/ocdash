@@ -53,7 +53,8 @@ class ServerLauncherTests(LauncherCase):
         output = proc.output()
         self.assertIn("Starting: bwrap --dev-bind / / --tmpfs /tmp --sync-fd ",
                       output)
-        self.assertIn("fence --settings ", output)
+        self.assertIn("fence --expose-host-path ", output)
+        self.assertIn("--settings ", output)
         self.assertIn(f"-p {port} -- opencode serve "
                       f"--hostname 127.0.0.1 --port {port}", output)
 
@@ -61,11 +62,14 @@ class ServerLauncherTests(LauncherCase):
         argv = entry["argv"]
         self.assertEqual(argv[:5], ["--dev-bind", "/", "/", "--tmpfs", "/tmp"])
         self.assertEqual(argv[5], "--sync-fd")
-        # fence runs with --settings pointing at the host-side generated policy.
+        # fence exposes the host snapshot read-only, then --settings points at
+        # the host-side generated policy.
         self.assertEqual(argv[7], "fence")
-        self.assertEqual(argv[8], "--settings")
-        self.assertTrue(argv[9].endswith("fence.jsonc"))
-        self.assertEqual(argv[10:], ["-p", str(port), "--", "opencode", "serve",
+        self.assertEqual(argv[8], "--expose-host-path")
+        self.assertTrue(argv[9].endswith("enforced-policy.md"))
+        self.assertEqual(argv[10], "--settings")
+        self.assertTrue(argv[11].endswith("fence.jsonc"))
+        self.assertEqual(argv[12:], ["-p", str(port), "--", "opencode", "serve",
                                      "--hostname", "127.0.0.1", "--port", str(port)])
         self.assertEqual(entry["env"]["XDG_DATA_HOME"],
                          str(self.project / ".opencode-local" / "data"))
@@ -148,7 +152,7 @@ class ServerLauncherTests(LauncherCase):
         resources = {rule["resource"] for rule in opencode["permissions"]}
         self.assertIn(str(shared.resolve()), resources)
         self.assertIn("https://example.com/*", resources)
-        self.assertIn(occommon.SNAPSHOT_RELATIVE, opencode["instructions"])
+        self.assertTrue(opencode["instructions"][0].endswith("enforced-policy.md"))
 
 
 class TuiLauncherTests(LauncherCase):
@@ -160,9 +164,11 @@ class TuiLauncherTests(LauncherCase):
         self.assertEqual(argv[:5], ["--dev-bind", "/", "/", "--tmpfs", "/tmp"])
         self.assertEqual(argv[5], "--sync-fd")
         self.assertEqual(argv[7], "fence")
-        self.assertEqual(argv[8], "--settings")
-        self.assertTrue(argv[9].endswith("fence.jsonc"))
-        self.assertEqual(argv[10:], ["--", "opencode", "--standalone"])
+        self.assertEqual(argv[8], "--expose-host-path")
+        self.assertTrue(argv[9].endswith("enforced-policy.md"))
+        self.assertEqual(argv[10], "--settings")
+        self.assertTrue(argv[11].endswith("fence.jsonc"))
+        self.assertEqual(argv[12:], ["--", "opencode", "--standalone"])
 
 
 if __name__ == "__main__":

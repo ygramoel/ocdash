@@ -22,6 +22,7 @@ For a project with id `<id>` (stored in `<project>/.opencode-local/project-id`):
 |------|---------|
 | `~/.config/ocdash/projects/<id>/policy.jsonc` | **Your** extra access: read/write folders and web domains. Edit this. |
 | `~/.config/ocdash/projects/<id>/fence.jsonc` | Generated. The effective Fence policy, passed with `fence --settings`. Do not edit. |
+| `~/.config/ocdash/projects/<id>/enforced-policy.md` | Generated. A snapshot of the resolved policy, exposed to the sandbox read-only so the agent can read it. |
 | `~/.config/ocdash/projects/<id>/project.json` | Metadata: the project path, the shared-domains flag, and any one-time migration. |
 
 The generated policy starts with `extends: "@base"`, so it inherits your shared
@@ -54,11 +55,13 @@ dashboard and the CLI; edit the file by hand if you really want it.
 
 ## Editing it
 
-- **Dashboard.** Each project's **Config** button shows the `policy.jsonc` path
-  and a **Use shared domains** toggle (below). To change folders or domains,
-  edit that file in your usual editor on the host. **Verify** runs
-  `fence config show --settings` and shows the resolved `filesystem`, `network`
-  and the project's `opencode.json`, so you can see exactly what will apply.
+- **Dashboard.** Each project's **Config** button shows the `policy.jsonc` path,
+  an **Open in editor** action, and a **Use shared domains** toggle (below).
+  **Open in editor** opens the file on the host with `$VISUAL`/`$EDITOR` (or
+  `xdg-open` if neither is set); to change folders or domains, edit the file.
+  **Verify** runs `fence config show --settings` and shows the resolved
+  `filesystem`, `network` and the project's `opencode.json`, so you can see
+  exactly what will apply.
 - **Command line.** `ocweb.py` (browser) and `octui.py` (terminal) take the same
   repeatable flags, which **append** to the host policy:
 
@@ -111,9 +114,9 @@ entries:
 - a write folder becomes an `external_directory` allow and an `edit` allow
   (the shared config leaves `edit` at `ask`),
 - a web domain becomes a `webfetch` allow,
-- all of them add an `instructions` entry pointing at
-  `.opencode-local/enforced-policy.md` — a short snapshot of the resolved
-  policy, so the agent can see what it may access.
+- all of them add an `instructions` entry pointing at the host-side snapshot of
+  the resolved policy, exposed to the sandbox read-only, so the agent can see
+  what it may access — and cannot tamper with it.
 
 You do not normally write it by hand. If you prefer comments or full manual
 control, create `<project>/opencode.jsonc` instead: OpenCode prefers it over
