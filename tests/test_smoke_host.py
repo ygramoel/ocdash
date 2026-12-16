@@ -50,6 +50,17 @@ def _fake_opencode(path):
     path.chmod(0o755)
 
 
+def _write_base_policy(config):
+    """A minimal Fence base config ($XDG_CONFIG_HOME/fence/fence.json) that lets
+    a project be read and written, as a normal setup does. The launchers pass
+    the generated policy with --settings and inherit this through
+    ``extends: "@base"``."""
+    fence = config / "fence"
+    fence.mkdir(parents=True, exist_ok=True)
+    (fence / "fence.json").write_text(
+        json.dumps({"filesystem": {"allowWrite": ["."]}}))
+
+
 _PRIVATE_TMP = Path("/tmp")
 
 
@@ -156,14 +167,17 @@ class SmokeTests(unittest.TestCase):
             base = Path(tmp)
             project = base / "project"
             project.mkdir()
-            (project / "fence.json").write_text(
-                json.dumps({"filesystem": {"allowWrite": ["."]}}))
             bin_dir = project / ".bin"
             bin_dir.mkdir()
             _fake_opencode(bin_dir / "opencode")
             port = support.free_port()
             env = dict(os.environ)
             env["PATH"] = os.pathsep.join([str(bin_dir), env["PATH"]])
+            # The launcher passes the generated policy with --settings; the base
+            # policy (through "@base") lets the project be read and written.
+            config = base / "config"
+            _write_base_policy(config)
+            env["XDG_CONFIG_HOME"] = str(config)
             launcher = support.Launcher(
                 "ocweb.py", ["--init", "--no-browser", "--port", str(port),
                              str(project)], env, cwd=base)
@@ -182,12 +196,11 @@ class SmokeTests(unittest.TestCase):
             base = Path(tmp)
             project = base / "project"
             project.mkdir()
-            (project / "fence.json").write_text(
-                json.dumps({"filesystem": {"allowWrite": ["."]}}))
             bin_dir = project / ".bin"
             bin_dir.mkdir()
             _fake_opencode(bin_dir / "opencode")
 
+            _write_base_policy(base / "config")
             config = base / "config" / "ocweb"
             config.mkdir(parents=True)
             port = support.free_port()

@@ -304,9 +304,10 @@ class Manager:
                 raise UserError(
                     f"port {port} is already in use (a leftover server of this project?)")
             password = secrets.token_hex(24)
-            # No generated Fence configuration: Fence discovers its own
-            # policy, using the project as the working directory, and fails
-            # if there is none. OpenCode is never started without Fence.
+            # The Fence policy is generated host-side and passed with
+            # --settings, so the agent can never rewrite the policy that
+            # confines it. If it cannot be written, the start fails; OpenCode
+            # is never started without Fence.
             #
             # With `fence -p`, Fence mounts the host's real /tmp into the
             # sandbox, exposing its files and unix sockets (X11, other
@@ -316,8 +317,13 @@ class Manager:
             # request threads, and the signal is tied to the forking thread.
             # pass_fds keeps the lock fd open in the sandbox, which holds the
             # lock (via `bwrap --sync-fd`) for the server's lifetime.
+            try:
+                settings = occommon.prepare_project(path)
+            except OcError as exc:
+                project_lock.release()
+                raise UserError(str(exc))
             env = occommon.sandbox_env(private, password)
-            cmd = occommon.server_command(port, project_lock.sandbox_fd())
+            cmd = occommon.server_command(port, settings, project_lock.sandbox_fd())
             LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
                 with open(LOG_DIR / f"{project['id']}.log", "wb") as log:
@@ -437,8 +443,11 @@ class App:
         infos = []
         for project in projects:
             info = self.manager.info(project)
-            info["policy"] = occommon.read_policy(Path(project["path"]))[0]
-            info["opencode"] = occommon.opencode_status(Path(project["path"]))
+            path = Path(project["path"])
+            info["policy"] = occommon.policy_status(path)
+            info["opencode"] = occommon.opencode_status(path)
+            info["share_domains"] = bool(
+                occommon.read_project_metadata(path).get("share_domains"))
             infos.append(info)
         return {
             "projects": infos,
@@ -540,8 +549,13 @@ class App:
             private = Path(project["path"]) / PRIVATE_NAME
             if private.is_symlink():
                 raise UserError("refusing to delete: private storage is a symlink")
+            project_id = occommon.read_project_id(private)
             if private.is_dir():
                 shutil.rmtree(private)
+            if project_id:
+                host = occommon.host_dir(project_id)
+                if host.is_dir() and not host.is_symlink():
+                    shutil.rmtree(host)
         self.store.remove(pid)
         return {}
 
@@ -610,6 +624,11 @@ class App:
         new_id = project_id(str(target))
         self.store.rename(pid, new_id, str(target))
         self._move_log(pid, new_id)
+        # The project id travels with the folder; keep the host metadata's path
+        # in step, so the next open sees a move rather than a copy.
+        moved_id = occommon.read_project_id(target / PRIVATE_NAME)
+        if moved_id:
+            occommon.update_metadata(occommon.host_dir(moved_id), path=str(target))
         return self.manager.info(self.find(new_id))
 
     @staticmethod
@@ -636,55 +655,53 @@ class App:
     def policy(self, pid):
         project = self.find(pid)
         path = Path(project["path"])
-        status, entries = occommon.read_policy(path)
+        entries = occommon.read_personal_policy(path)
+        metadata = occommon.read_project_metadata(path)
+        host_policy = occommon.policy_path(path)
         return {
-            "status": status,
+            "status": occommon.policy_status(path),
             "opencode": occommon.opencode_status(path),
             "allow_read": entries["allowRead"],
             "allow_write": entries["allowWrite"],
             "allow_domains": entries["allowedDomains"],
+            "share_domains": bool(metadata.get("share_domains")),
+            "shared_present": occommon.shared_domains_present(path),
+            "migrated_from": metadata.get("migrated_from"),
+            "policy_path": str(host_policy) if host_policy else None,
         }
 
     def set_policy(self, pid, body):
         project = self.find(pid)
-        entries = occommon.empty_policy()
-        for item in body.get("allow_read") or []:
-            value = occommon.policy_folder(item)
-            if value not in entries["allowRead"]:
-                entries["allowRead"].append(value)
-        for item in body.get("allow_write") or []:
-            value = occommon.policy_folder(item)
-            if value not in entries["allowWrite"]:
-                entries["allowWrite"].append(value)
-        for item in body.get("allow_domains") or []:
-            value = occommon.policy_domain(item)
-            if value not in entries["allowedDomains"]:
-                entries["allowedDomains"].append(value)
-        occommon.apply_policy(Path(project["path"]), entries)
+        path = Path(project["path"])
+        if any(key in body for key in ("allow_read", "allow_write", "allow_domains")):
+            occommon.set_personal_policy(path, body.get("allow_read"),
+                                         body.get("allow_write"),
+                                         body.get("allow_domains"))
+        if "share_domains" in body:
+            occommon.set_share_domains(path, bool(body.get("share_domains")))
+        occommon.write_project_files(path)
         return self.policy(pid)
 
     def resolved_policy(self, pid):
-        """Run `fence config show` in the project directory and return the
-        resolved policy. Runs outside the sandbox, so it sees the real config."""
+        """Write the project's generated policy and return the resolved result
+        from `fence config show --settings`. Runs on the host, so it sees the
+        real config."""
         project = self.find(pid)
+        path = Path(project["path"])
         if not shutil.which("fence"):
             raise UserError("fence not found in PATH")
         try:
-            proc = subprocess.run(["fence", "config", "show"], cwd=project["path"],
-                                  capture_output=True, text=True, timeout=20)
-        except (OSError, subprocess.SubprocessError) as exc:
-            raise UserError(f"could not run fence: {exc}")
-        result = {"chain": (proc.stderr or "").strip()}
-        if proc.returncode != 0:
-            result["error"] = (proc.stderr or "fence config show failed").strip()
-            return result
-        try:
-            data = json.loads(proc.stdout)
-        except ValueError:
-            result["error"] = "could not parse the output of 'fence config show'"
-            return result
-        result["filesystem"] = data.get("filesystem", {})
-        result["network"] = data.get("network", {})
+            settings = occommon.write_project_files(path)
+        except OcError as exc:
+            raise UserError(str(exc))
+        data = occommon.resolved_policy(settings)
+        result = {"filesystem": {}, "network": {}}
+        if data is None:
+            result["error"] = \
+                "could not read the resolved policy ('fence config show --settings')"
+        else:
+            result["filesystem"] = data.get("filesystem", {})
+            result["network"] = data.get("network", {})
         result["opencode"] = self._opencode_document(project)
         return result
 
@@ -1062,36 +1079,11 @@ pre{max-height:50vh;overflow:auto;background:var(--bg);border:1px solid var(--li
 
 <dialog id="policy">
   <div class="crumb" id="pol-title"></div>
-  <p class="empty">Extra access for this project, on top of your shared Fence config. This writes the project's fence.json and, for OpenCode's own permission layer, a derived opencode.json. Changes take effect when the project's server is restarted: use Stop, then Open. These files hold personal paths, so add them to .gitignore if the project is shared.</p>
+  <p class="empty">Extra access for this project is edited on the host, in the file below, so the agent can never rewrite the policy that confines it. The derived opencode.json is written for you. Changes take effect when the project's server is restarted: use Stop, then Open.</p>
   <div id="pol-warn" class="pol-warn" hidden></div>
-
-  <div class="pol-group">
-    <div class="pol-head">Read folders</div>
-    <div class="pol-list" id="pol-read"></div>
-    <div class="row">
-      <input type="text" id="pol-read-in" placeholder="/absolute/path or ~/path">
-      <button id="pol-read-add">Add</button>
-    </div>
-  </div>
-
-  <div class="pol-group">
-    <div class="pol-head">Write folders</div>
-    <div class="pol-list" id="pol-write"></div>
-    <div class="row">
-      <input type="text" id="pol-write-in" placeholder="/absolute/path or ~/path">
-      <button id="pol-write-add">Add</button>
-    </div>
-  </div>
-
-  <div class="pol-group">
-    <div class="pol-head">Web domains</div>
-    <div class="pol-list" id="pol-domains"></div>
-    <div class="row">
-      <input type="text" id="pol-domain-in" placeholder="example.com or *.example.com">
-      <button id="pol-domain-add">Add</button>
-    </div>
-  </div>
-
+  <p class="empty">Policy file: <code id="pol-path">…</code></p>
+  <label class="toggle"><input type="checkbox" id="pol-share"> Use shared domains from <code>.ocdash/shared-domains.jsonc</code></label>
+  <p class="empty" id="pol-share-note" hidden></p>
   <div class="err" id="pol-err"></div>
   <pre id="pol-resolved" hidden></pre>
   <div class="foot">
@@ -1161,10 +1153,8 @@ function render(state) {
   list.replaceChildren();
   $("empty").hidden = state.projects.length > 0;
   for (const p of state.projects) {
-    const polNote = p.policy === "shadowed" ? " · config: fence.jsonc"
-      : p.policy === "foreign" ? " · config: unmanaged fence.json"
-      : p.policy === "local" ? " · custom config"
-      : "";
+    const polNote = (p.policy === "local" ? " · custom config" : "")
+      + (p.share_domains ? " · shared domains" : "");
     const ocNote = p.opencode === "shadowed" ? " · opencode: opencode.jsonc"
       : p.opencode === "foreign" ? " · opencode: unmanaged opencode.json"
       : "";
@@ -1365,66 +1355,41 @@ $("mv-go").onclick = async () => {
 };
 
 let polId = null;
-let polData = { allow_read: [], allow_write: [], allow_domains: [] };
-let polEditable = true;
 
-function polRender() {
-  for (const [boxId, key] of [["pol-read", "allow_read"], ["pol-write", "allow_write"], ["pol-domains", "allow_domains"]]) {
-    const box = $(boxId);
-    box.replaceChildren();
-    polData[key].forEach((value, index) => {
-      box.append(el("div", { class: "pol-item" },
-        el("span", {}, value),
-        el("button", { disabled: !polEditable, onclick: () => { polData[key].splice(index, 1); polRender(); } }, "Remove")));
-    });
-    if (!polData[key].length) box.append(el("div", { class: "empty" }, "none"));
-  }
-}
-
-function polAdd(inputId, key) {
-  const input = $(inputId);
-  const value = input.value.trim();
-  if (!value) return;
-  if (!polData[key].includes(value)) polData[key].push(value);
-  input.value = "";
-  polRender();
-}
-
-for (const [inputId, key] of [["pol-read-in", "allow_read"], ["pol-write-in", "allow_write"], ["pol-domain-in", "allow_domains"]]) {
-  $(inputId).addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); polAdd(inputId, key); } });
-}
-$("pol-read-add").onclick = () => polAdd("pol-read-in", "allow_read");
-$("pol-write-add").onclick = () => polAdd("pol-write-in", "allow_write");
-$("pol-domain-add").onclick = () => polAdd("pol-domain-in", "allow_domains");
 $("pol-close").onclick = () => $("policy").close();
 
 async function showPolicy(p) {
   try {
     const d = await api("/api/projects/" + p.id + "/policy");
     polId = p.id;
-    polData = { allow_read: d.allow_read || [], allow_write: d.allow_write || [], allow_domains: d.allow_domains || [] };
-    polEditable = (d.status === "absent" || d.status === "local") &&
-      (d.opencode === "absent" || d.opencode === "local");
     $("pol-title").textContent = p.name + " – project config";
-    const warn = $("pol-warn");
+    $("pol-path").textContent = d.policy_path || "(created when you first open or save)";
+    $("pol-share").checked = !!d.share_domains;
     const notes = [];
-    if (d.status === "shadowed") {
-      notes.push("This project has a fence.jsonc, which Fence prefers over fence.json. Edit that file by hand; anything saved here would be ignored.");
-    } else if (d.status === "foreign") {
-      notes.push("This project has a fence.json that this dashboard did not create. It is left untouched; edit it by hand.");
+    if (d.migrated_from) {
+      notes.push("Imported the project's " + d.migrated_from + " into the host policy; ocdash no longer reads that file.");
     }
     if (d.opencode === "shadowed") {
-      notes.push("This project has an opencode.jsonc, which OpenCode prefers over opencode.json. Edit that file by hand; the OpenCode permissions saved here would be ignored.");
+      notes.push("This project has an opencode.jsonc, which OpenCode prefers; the derived permissions are not used.");
     } else if (d.opencode === "foreign") {
-      notes.push("This project has an opencode.json that this dashboard did not create. It is left untouched; edit it by hand.");
+      notes.push("This project has an opencode.json this dashboard did not create; it is left untouched.");
     }
+    const warn = $("pol-warn");
     warn.hidden = notes.length === 0;
     warn.textContent = notes.join(" ");
-    for (const id of ["pol-read-in", "pol-write-in", "pol-domain-in"]) $(id).value = "";
+    const shareNote = $("pol-share-note");
+    if (!d.shared_present) {
+      shareNote.hidden = true;
+    } else if (d.share_domains) {
+      shareNote.hidden = false;
+      shareNote.textContent = "Sharing is on: domains are added from the project's committed file.";
+    } else {
+      shareNote.hidden = false;
+      shareNote.textContent = "This project has .ocdash/shared-domains.jsonc, but sharing is off on this machine; it is ignored.";
+    }
     $("pol-err").textContent = "";
     $("pol-resolved").hidden = true;
-    $("pol-save").disabled = !polEditable;
-    polRender();
+    $("pol-save").disabled = false;
     $("policy").showModal();
   } catch (e) { banner(e.message); }
 }
@@ -1432,9 +1397,9 @@ async function showPolicy(p) {
 $("pol-save").onclick = async () => {
   $("pol-err").textContent = "";
   try {
-    const d = await api("/api/projects/" + polId + "/policy", polData);
-    polData = { allow_read: d.allow_read, allow_write: d.allow_write, allow_domains: d.allow_domains };
-    polRender();
+    const d = await api("/api/projects/" + polId + "/policy",
+                        { share_domains: $("pol-share").checked });
+    $("pol-path").textContent = d.policy_path || $("pol-path").textContent;
     $("pol-err").textContent = "Saved. To apply: if the server is running, Stop it, then Open the project.";
   } catch (e) { $("pol-err").textContent = e.message; }
 };

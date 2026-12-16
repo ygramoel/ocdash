@@ -167,10 +167,10 @@ npm's cache and logs are redirected. ocdash sets `npm_config_cache` and
 ### Per-project policy (the Config dialog)
 
 > **Superseded.** This project-local scheme is a sandbox escape: the policy file
-> sits where the agent can rewrite it. The replacement — a host-side,
-> non-writable effective policy — is designed in
+> sits where the agent can rewrite it. It is replaced by a host-side,
+> non-writable effective policy, implemented per
 > [`design-host-side-policy.md`](design-host-side-policy.md). The rest of this
-> section describes the current behaviour.
+> section describes the old behaviour.
 
 A project sometimes needs access to a folder shared with a few other projects,
 or to an extra web domain. The natural home for that is a project-local Fence
@@ -347,10 +347,6 @@ build, so it was deferred.
 
 ## Part 4 — Open items
 
-- Replace the project-local `fence.json`/`opencode.json` scheme with the
-  self-protecting host-side design in
-  [`design-host-side-policy.md`](design-host-side-policy.md): the policy file
-  currently lives where the agent can rewrite it (a persistent escape).
 - Run the OpenCode **desktop app** against a project's sandboxed
   `opencode serve` (a GUI client, so the agent stays inside Fence), rather than
   sandboxing the Electron app itself: that would need a display socket (Wayland;

@@ -58,6 +58,10 @@ class CaseWithConfig(unittest.TestCase):
         self._patchers = []
         self._patch("CONFIG_DIR", self.config_dir)
         self._patch("LOG_DIR", self.base / "logs")
+        # occommon keeps the host-side project config under XDG_CONFIG_HOME.
+        self._patch_env = mock.patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": str(self.config_dir)})
+        self._patch_env.start()
         self.roots = [self.base / "work"]
         self.roots[0].mkdir()
         self.app = ocdash.App({"port": support.free_port(), "roots": self.roots},
@@ -66,6 +70,7 @@ class CaseWithConfig(unittest.TestCase):
     def tearDown(self):
         for patcher in self._patchers:
             patcher.stop()
+        self._patch_env.stop()
         self.tmp.cleanup()
 
     def _patch(self, name, value):
@@ -194,10 +199,40 @@ class AppTests(CaseWithConfig):
     def test_resolved_policy_uses_fence(self):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]
-        with mock.patch.dict(os.environ, support.stub_path_env(), clear=True):
+        env = support.stub_path_env()
+        env["XDG_CONFIG_HOME"] = str(self.config_dir)
+        with mock.patch.dict(os.environ, env, clear=True):
             result = self.app.resolved_policy(pid)
         self.assertIn("filesystem", result)
         self.assertEqual(result["network"]["allowedDomains"], ["example.com"])
+
+    def test_share_toggle_round_trip(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        self.assertFalse(self.app.policy(pid)["share_domains"])
+        (directory / ".ocdash").mkdir()
+        (directory / ".ocdash" / "shared-domains.jsonc").write_text(
+            '{"allowedDomains": ["shared.example"]}')
+        result = self.app.set_policy(pid, {"share_domains": True})
+        self.assertTrue(result["share_domains"])
+        self.assertTrue(result["shared_present"])
+        self.assertTrue(self.app.policy(pid)["share_domains"])
+        # Turning it off leaves the committed file in place but unused.
+        result = self.app.set_policy(pid, {"share_domains": False})
+        self.assertFalse(result["share_domains"])
+        self.assertTrue(result["shared_present"])
+
+    def test_existing_project_fence_json_is_migrated(self):
+        directory = self.make_dir("proj")
+        (directory / "fence.json").write_text(json.dumps(
+            {"extends": "@base", "filesystem": {"allowRead": ["/r"]},
+             "network": {"allowedDomains": ["example.com"]}}))
+        pid = self.app.add_project(str(directory))["id"]
+        result = self.app.set_policy(pid, {})
+        self.assertEqual(result["allow_read"], ["/r"])
+        self.assertEqual(result["allow_domains"], ["example.com"])
+        self.assertEqual(result["migrated_from"], "fence.json")
+        self.assertTrue(result["policy_path"].endswith("policy.jsonc"))
 
     def test_log_tail_without_a_log_is_empty(self):
         directory = self.make_dir("proj")

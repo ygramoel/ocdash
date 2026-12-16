@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 
 from tests import support  # noqa: F401  (puts the repository root on sys.path)
+import occommon
 
 
 class LauncherCase(unittest.TestCase):
@@ -26,6 +27,8 @@ class LauncherCase(unittest.TestCase):
         self.log = self.base / "stub.log"
         self.env = support.stub_path_env()
         self.env[support.STUB_LOG_VAR] = str(self.log)
+        # Keep the host-side project config out of the real ~/.config.
+        self.env["XDG_CONFIG_HOME"] = str(self.base / "config")
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -50,16 +53,20 @@ class ServerLauncherTests(LauncherCase):
         output = proc.output()
         self.assertIn("Starting: bwrap --dev-bind / / --tmpfs /tmp --sync-fd ",
                       output)
-        self.assertIn(f"fence -p {port} -- opencode serve "
+        self.assertIn("fence --settings ", output)
+        self.assertIn(f"-p {port} -- opencode serve "
                       f"--hostname 127.0.0.1 --port {port}", output)
 
         entry = self.stub_entries("bwrap")[-1]
         argv = entry["argv"]
         self.assertEqual(argv[:5], ["--dev-bind", "/", "/", "--tmpfs", "/tmp"])
         self.assertEqual(argv[5], "--sync-fd")
-        self.assertEqual(argv[7:],
-                         ["fence", "-p", str(port), "--", "opencode", "serve",
-                          "--hostname", "127.0.0.1", "--port", str(port)])
+        # fence runs with --settings pointing at the host-side generated policy.
+        self.assertEqual(argv[7], "fence")
+        self.assertEqual(argv[8], "--settings")
+        self.assertTrue(argv[9].endswith("fence.jsonc"))
+        self.assertEqual(argv[10:], ["-p", str(port), "--", "opencode", "serve",
+                                     "--hostname", "127.0.0.1", "--port", str(port)])
         self.assertEqual(entry["env"]["XDG_DATA_HOME"],
                          str(self.project / ".opencode-local" / "data"))
         self.assertEqual(entry["cwd"], str(self.project))
@@ -110,7 +117,7 @@ class ServerLauncherTests(LauncherCase):
         finally:
             first.stop()
 
-    def test_policy_flags_update_fence_json(self):
+    def test_policy_flags_update_the_host_policy(self):
         shared = self.base / "shared"
         shared.mkdir()
         port = support.free_port()
@@ -123,15 +130,25 @@ class ServerLauncherTests(LauncherCase):
                             proc.output())
         finally:
             proc.stop()
-        document = json.loads((self.project / "fence.json").read_text())
-        self.assertEqual(document["extends"], "@base")
-        self.assertEqual(document["filesystem"]["allowRead"], [str(shared.resolve())])
-        self.assertEqual(document["network"]["allowedDomains"], ["example.com"])
-        # The same entries are mirrored into OpenCode's own permission layer.
+        project_id = occommon.read_project_id(self.project / ".opencode-local")
+        self.assertTrue(project_id)
+        host = self.base / "config" / occommon.HOST_CONFIG_NAME / "projects" / project_id
+        entries = occommon.read_policy_entries(host / occommon.HOST_POLICY_FILE)
+        self.assertEqual(entries["allowRead"], [str(shared.resolve())])
+        self.assertEqual(entries["allowedDomains"], ["example.com"])
+        # The generated policy (used with --settings) carries them plus denyWrite.
+        text = (host / "fence.jsonc").read_text()
+        generated = json.loads(text.split("\n", 3)[3])
+        self.assertEqual(generated["extends"], "@base")
+        self.assertEqual(generated["filesystem"]["allowRead"], [str(shared.resolve())])
+        self.assertIn("fence.json", generated["filesystem"]["denyWrite"])
+        # The same entries are mirrored into OpenCode's own permission layer,
+        # together with the advisory snapshot instruction.
         opencode = json.loads((self.project / "opencode.json").read_text())
         resources = {rule["resource"] for rule in opencode["permissions"]}
         self.assertIn(str(shared.resolve()), resources)
         self.assertIn("https://example.com/*", resources)
+        self.assertIn(occommon.SNAPSHOT_RELATIVE, opencode["instructions"])
 
 
 class TuiLauncherTests(LauncherCase):
@@ -142,7 +159,10 @@ class TuiLauncherTests(LauncherCase):
         argv = self.stub_entries("bwrap")[-1]["argv"]
         self.assertEqual(argv[:5], ["--dev-bind", "/", "/", "--tmpfs", "/tmp"])
         self.assertEqual(argv[5], "--sync-fd")
-        self.assertEqual(argv[7:], ["fence", "--", "opencode", "--standalone"])
+        self.assertEqual(argv[7], "fence")
+        self.assertEqual(argv[8], "--settings")
+        self.assertTrue(argv[9].endswith("fence.jsonc"))
+        self.assertEqual(argv[10:], ["--", "opencode", "--standalone"])
 
 
 if __name__ == "__main__":

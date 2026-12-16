@@ -4,8 +4,9 @@
 First use: ocweb.py --init [PROJECT]
 Later:     ocweb.py [PROJECT]
 
-Per-project access, written to <project>/fence.json and the derived
-<project>/opencode.json (on top of the shared Fence and OpenCode config):
+Per-project access is written to the host-side policy
+(~/.config/ocdash/projects/<id>/policy.jsonc) and mirrored into the project's
+derived <project>/opencode.json:
     ocweb.py --init --allow-read ~/shared --allow-domain docs.example.com [PROJECT]
 
 The launcher uses Fence's own configuration discovery. It never launches
@@ -26,7 +27,7 @@ import time
 import webbrowser
 
 import occommon
-from occommon import OcError, PolicyError, POLICY_FILE, PORT_FILE
+from occommon import OcError, PolicyError, PORT_FILE
 
 
 def main():
@@ -73,10 +74,10 @@ def main():
     if not 1 <= port <= 65535:
         parser.error("port must be in 1..65535")
 
-    # No auto-generated Fence configuration: Fence discovers its shared or
-    # project-local policy itself, using the project as the working directory.
-    # A missing/incorrect policy should cause Fence to fail, not a fallback
-    # to running OpenCode without a sandbox.
+    # Fence runs with --settings pointing at the generated host-side policy
+    # (see prepare_project below), so the agent can never rewrite the policy
+    # that confines it. A missing or incorrect policy makes Fence fail, not a
+    # fallback to running OpenCode without a sandbox.
     try:
         private = occommon.ensure_private(project)
     except OcError as exc:
@@ -103,11 +104,11 @@ def main():
 
     if args.allow_read or args.allow_write or args.allow_domain:
         try:
-            entries = occommon.update_policy(project, args.allow_read, args.allow_write,
-                                             args.allow_domain)
+            entries = occommon.update_personal_policy(project, args.allow_read,
+                                                      args.allow_write, args.allow_domain)
         except PolicyError as exc:
             parser.error(str(exc))
-        print(f"Updated {project / POLICY_FILE} and {project / occommon.OPENCODE_FILE}: "
+        print(f"Updated this project's host policy: "
               f"{len(entries['allowRead'])} read folder(s), "
               f"{len(entries['allowWrite'])} write folder(s), "
               f"{len(entries['allowedDomains'])} domain(s)", flush=True)
@@ -118,7 +119,12 @@ def main():
     # server's environment); it is only protection against everything else.
     password = secrets.token_hex(24)
     env = occommon.sandbox_env(private, password)
-    cmd = occommon.server_command(port, lock.sandbox_fd())
+    try:
+        settings = occommon.prepare_project(project)
+    except OcError as exc:
+        lock.release()
+        parser.error(str(exc))
+    cmd = occommon.server_command(port, settings, lock.sandbox_fd())
     base_url = f"http://127.0.0.1:{port}"
     login_url = occommon.login_url(port, password)
     print(f"Project: {project}", flush=True)

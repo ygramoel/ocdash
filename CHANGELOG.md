@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- The per-project Fence policy is now generated on the **host**
+  (`~/.config/ocdash/projects/<id>/fence.jsonc`) and passed to Fence with
+  `--settings`, and every policy-feeding project file is placed in Fence's
+  `denyWrite`. Previously the policy lived in `<project>/fence.json`, inside the
+  directory the agent can write, so an agent could rewrite its own confinement
+  (or drop a `fence.jsonc`) for the next run — a persistent sandbox escape.
+
+### Changed
+
+- Per-project access is edited host-side and is no longer written into the
+  project: the dashboard's **Config** dialog, `ocweb.py` and `octui.py` write the
+  host-side `policy.jsonc` and mirror the derived `<project>/opencode.json`. A
+  project's id lives in `<project>/.opencode-local/project-id`; the host records
+  its path, so a filesystem copy is forked to a new id while a move keeps it.
+- The derived `<project>/opencode.json` now also carries an `instructions` entry
+  pointing at `.opencode-local/enforced-policy.md`, a short snapshot of the
+  resolved policy, so the agent can see what it may access.
+- See [`docs/design-host-side-policy.md`](docs/design-host-side-policy.md).
+
 ## [0.6.0] - 2026-12-14
 
 ### Added

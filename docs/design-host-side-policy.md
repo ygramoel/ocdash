@@ -1,8 +1,7 @@
 # Host-side, self-protecting project policy — design
 
-**Status:** agreed, not yet implemented (2026-12-16). Supersedes the
-project-local `fence.json` / `opencode.json` scheme currently described in
-[`per-project-config.md`](per-project-config.md).
+**Status:** implemented (2026-12-16). Supersedes the project-local
+`fence.json` / `opencode.json` scheme.
 
 This document is the plan. It records the problem, the measurements that shaped
 the design, the decisions, and an implementation checklist. Minor issues and

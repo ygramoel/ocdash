@@ -12,8 +12,10 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import socket
+import subprocess
 import sys
 import time
 import urllib.error
@@ -23,10 +25,36 @@ import urllib.request
 PRIVATE_NAME = ".opencode-local"
 PORT_FILE = "port"
 LOCK_FILE = "lock"
+PROJECT_ID_FILE = "project-id"
+SNAPSHOT_FILE = "enforced-policy.md"
+SNAPSHOT_RELATIVE = f"{PRIVATE_NAME}/{SNAPSHOT_FILE}"
 USERNAME = "opencode"
-POLICY_FILE = "fence.json"
-POLICY_JSONC = "fence.jsonc"
 POLICY_BASE = "@base"
+
+# Host-side, per-project configuration: ~/.config/ocdash/projects/<id>/.
+HOST_CONFIG_NAME = "ocdash"
+HOST_POLICY_FILE = "policy.jsonc"      # personal, hand- or scaffold-authored
+HOST_POLICY_GENERATED = "fence.jsonc"  # generated effective policy (--settings)
+HOST_METADATA_FILE = "project.json"
+
+# Committed, opt-in shared domains inside the project.
+SHARE_DIR = ".ocdash"
+SHARE_FILE = "shared-domains.jsonc"
+
+# Project files that feed the effective policy: the agent must never write them.
+DENY_WRITE = (
+    "fence.json",
+    "fence.jsonc",
+    "opencode.json",
+    "opencode.jsonc",
+    ".opencode/opencode.json",
+    ".opencode/opencode.jsonc",
+    f"{SHARE_DIR}/{SHARE_FILE}",
+)
+
+# A project's own Fence policy from before the host-side design; imported once.
+LEGACY_POLICY_FILES = ("fence.jsonc", "fence.json")
+
 OPENCODE_FILE = "opencode.json"
 OPENCODE_JSONC = "opencode.jsonc"
 OPENCODE_SCHEMA = "https://opencode.ai/config.json"
@@ -358,20 +386,29 @@ def sandbox_env(private, password=None):
     return env
 
 
-def server_command(port, sync_fd=None):
+def server_command(port, settings, sync_fd=None):
     return sandbox_prefix(sync_fd) + [
-        "fence", "-p", str(port), "--", "opencode", "serve",
-        "--hostname", "127.0.0.1", "--port", str(port),
+        "fence", "--settings", str(settings), "-p", str(port), "--",
+        "opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port),
     ]
 
 
-def tui_command(sync_fd=None):
+def tui_command(settings, sync_fd=None):
     # --standalone runs the TUI with a private server, so one terminal is one
     # project: no shared background service, no per-user session database.
-    return sandbox_prefix(sync_fd) + ["fence", "--", "opencode", "--standalone"]
+    return sandbox_prefix(sync_fd) + [
+        "fence", "--settings", str(settings), "--", "opencode", "--standalone",
+    ]
 
 
 # ------------------------------------------------------------------- policy
+#
+# A project's configuration lives on the host, in
+# ~/.config/ocdash/projects/<id>/, never in the project directory: the agent
+# can write the project, so a policy file there would let it rewrite its own
+# confinement. The project keeps only its identity (.opencode-local/project-id)
+# and the two files Fence and OpenCode read from the working directory, all
+# named in the generated policy's denyWrite.
 
 
 def empty_policy():
@@ -382,64 +419,166 @@ def _string_list(value):
     return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
 
 
-def _managed_policy(data):
-    """True if `data` is a project policy file written by this tool. We only
-    rewrite files we recognise, so a hand-written fence.json is never lost."""
-    if not isinstance(data, dict) or data.get("extends") != POLICY_BASE:
-        return False
-    if set(data) - {"extends", "filesystem", "network"}:
-        return False
-    filesystem = data.get("filesystem", {})
-    if not isinstance(filesystem, dict) or set(filesystem) - {"allowRead", "allowWrite"}:
-        return False
-    network = data.get("network", {})
-    if not isinstance(network, dict) or set(network) - {"allowedDomains"}:
-        return False
-    return True
+def _extend(entries, key, values):
+    for value in values:
+        if value not in entries[key]:
+            entries[key].append(value)
 
 
-def read_policy(project):
-    """Return (status, entries). Status is one of:
-      absent   - no project policy file
-      local    - our managed fence.json
-      shadowed - a fence.jsonc exists, which Fence prefers over fence.json
-      foreign  - a fence.json exists that we did not write, or cannot parse
-    """
-    entries = empty_policy()
-    if (project / POLICY_JSONC).exists():
-        return "shadowed", entries
-    path = project / POLICY_FILE
-    if not path.exists():
-        return "absent", entries
+# ------------------------------------------------------------ host location
+
+
+def _xdg_config_home():
+    value = os.environ.get("XDG_CONFIG_HOME")
+    if value and os.path.isabs(value):
+        return Path(value)
+    return Path.home() / ".config"
+
+
+def host_root():
+    return _xdg_config_home() / HOST_CONFIG_NAME / "projects"
+
+
+def host_dir(project_id):
+    return host_root() / project_id
+
+
+# -------------------------------------------------------- project identity
+#
+# The id travels with a filesystem copy (.opencode-local is gitignored, so a
+# git clone starts fresh). The host records the project's path, so a copy is
+# forked to a new id while a move keeps the id.
+
+
+PROJECT_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def new_project_id():
+    return secrets.token_hex(16)
+
+
+def read_project_id(private):
+    path = Path(private) / PROJECT_ID_FILE
     if path.is_symlink():
-        return "foreign", entries
+        return None
+    try:
+        value = path.read_text().strip()
+    except OSError:
+        return None
+    return value if PROJECT_ID_RE.match(value) else None
+
+
+def write_project_id(private, project_id):
+    write_private_file(Path(private) / PROJECT_ID_FILE, project_id + "\n")
+
+
+def read_metadata(host):
+    path = Path(host) / HOST_METADATA_FILE
+    if path.is_symlink():
+        return None
     try:
         data = json.loads(path.read_text())
     except (OSError, ValueError):
-        return "foreign", entries
-    if not _managed_policy(data):
-        return "foreign", entries
-    filesystem = data.get("filesystem", {})
-    network = data.get("network", {})
-    entries["allowRead"] = _string_list(filesystem.get("allowRead"))
-    entries["allowWrite"] = _string_list(filesystem.get("allowWrite"))
-    entries["allowedDomains"] = _string_list(network.get("allowedDomains"))
-    return "local", entries
+        return None
+    return data if isinstance(data, dict) else None
 
 
-def write_policy(project, entries):
-    status, _ = read_policy(project)
-    if status == "shadowed":
-        raise PolicyError(
-            f"{POLICY_JSONC} exists in this project and takes precedence over "
-            f"{POLICY_FILE}; edit that file instead")
-    if status == "foreign":
-        raise PolicyError(
-            f"{POLICY_FILE} exists but was not written by this tool; edit it by hand")
-    path = project / POLICY_FILE
-    if path.is_symlink():
-        raise PolicyError(f"{path} must not be a symlink")
-    document = {"extends": POLICY_BASE}
+def update_metadata(host, **fields):
+    """Merge `fields` into the host metadata, preserving the rest."""
+    host = Path(host)
+    host.mkdir(parents=True, mode=0o700, exist_ok=True)
+    document = read_metadata(host) or {}
+    document.update(fields)
+    write_private_file(host / HOST_METADATA_FILE, json.dumps(document, indent=2) + "\n")
+    return document
+
+
+def _copy_host_settings(source, target):
+    target = Path(target)
+    target.mkdir(parents=True, mode=0o700, exist_ok=True)
+    policy = Path(source) / HOST_POLICY_FILE
+    if policy.is_file() and not policy.is_symlink():
+        write_private_file(target / HOST_POLICY_FILE, policy.read_text())
+
+
+def sync_identity(project):
+    """Resolve a project's id and host directory, handling a copy or a move.
+
+    - same path                    -> use the id as is;
+    - different path, old one live -> a copy: fork a new id and its settings;
+    - different path, old one gone -> a move: keep the id and retarget it.
+    """
+    project = Path(project).resolve()
+    private = project / PRIVATE_NAME
+    if private.is_symlink() or not private.is_dir():
+        raise OcError(f"private storage is missing: {private}")
+    current = str(project)
+    project_id = read_project_id(private)
+    if project_id is None:
+        project_id = new_project_id()
+        write_project_id(private, project_id)
+        update_metadata(host_dir(project_id), path=current, share_domains=False)
+        return project_id, host_dir(project_id)
+    host = host_dir(project_id)
+    metadata = read_metadata(host)
+    if metadata is None or not isinstance(metadata.get("path"), str):
+        update_metadata(host, path=current,
+                        share_domains=bool((metadata or {}).get("share_domains")))
+        return project_id, host
+    recorded = metadata["path"]
+    if recorded == current:
+        return project_id, host
+    if Path(recorded).is_dir():
+        new_id = new_project_id()
+        new_host = host_dir(new_id)
+        _copy_host_settings(host, new_host)
+        write_project_id(private, new_id)
+        update_metadata(new_host, path=current,
+                        share_domains=bool(metadata.get("share_domains")))
+        return new_id, new_host
+    update_metadata(host, path=current, share_domains=bool(metadata.get("share_domains")))
+    return project_id, host
+
+
+# --------------------------------------------------------- policy documents
+
+
+def _strip_line_comments(text):
+    """Drop whole-line // comments. ocdash's JSONC keeps it that simple (the
+    templates say so); the standard library has no JSONC parser."""
+    return "\n".join(line for line in text.splitlines()
+                     if not line.lstrip().startswith("//"))
+
+
+def _read_json_object(path):
+    path = Path(path)
+    if path.is_symlink() or not path.exists():
+        return None
+    try:
+        return json.loads(_strip_line_comments(path.read_text()))
+    except (OSError, ValueError) as exc:
+        raise PolicyError(f"cannot read {path}: {exc}")
+
+
+def read_policy_entries(path):
+    """The allowRead/allowWrite/allowedDomains of a JSONC policy file."""
+    entries = empty_policy()
+    data = _read_json_object(path)
+    if not isinstance(data, dict):
+        return entries
+    filesystem = data.get("filesystem") or {}
+    network = data.get("network") or {}
+    if isinstance(filesystem, dict):
+        entries["allowRead"] = _string_list(filesystem.get("allowRead"))
+        entries["allowWrite"] = _string_list(filesystem.get("allowWrite"))
+    if isinstance(network, dict):
+        entries["allowedDomains"] = _string_list(network.get("allowedDomains"))
+    return entries
+
+
+def write_policy_entries(path, entries):
+    """Write a personal policy file (the host-side policy.jsonc)."""
+    document = {}
     filesystem = {}
     if entries["allowRead"]:
         filesystem["allowRead"] = entries["allowRead"]
@@ -449,7 +588,237 @@ def write_policy(project, entries):
         document["filesystem"] = filesystem
     if entries["allowedDomains"]:
         document["network"] = {"allowedDomains": entries["allowedDomains"]}
-    write_private_file(path, json.dumps(document, indent=2) + "\n")
+    header = ("// Personal access for this project, on this computer. Not shared\n"
+              "// with clones. Whole-line // comments only; no trailing commas.\n")
+    write_private_file(Path(path), header + json.dumps(document, indent=2) + "\n")
+
+
+def read_shared_domains(project):
+    data = _read_json_object(Path(project) / SHARE_DIR / SHARE_FILE)
+    if not isinstance(data, dict):
+        return []
+    return _string_list(data.get("allowedDomains"))
+
+
+def compose_fence_policy(project, host, share_domains):
+    """The effective Fence policy: the personal entries, plus the opt-in shared
+    domains, plus the denyWrite rules that protect every policy-feeding file."""
+    entries = read_policy_entries(Path(host) / HOST_POLICY_FILE)
+    domains = list(entries["allowedDomains"])
+    if share_domains:
+        for domain in read_shared_domains(project):
+            if domain not in domains:
+                domains.append(domain)
+    filesystem = {"denyWrite": list(DENY_WRITE)}
+    if entries["allowRead"]:
+        filesystem["allowRead"] = entries["allowRead"]
+    if entries["allowWrite"]:
+        filesystem["allowWrite"] = entries["allowWrite"]
+    document = {"extends": POLICY_BASE, "filesystem": filesystem}
+    if domains:
+        document["network"] = {"allowedDomains": domains}
+    return document
+
+
+def write_fence_settings(host, document, project):
+    """Write the generated (host-side) policy and return its path for
+    `fence --settings`. Fence accepts JSONC regardless of extension."""
+    host = Path(host)
+    header = [
+        "// Generated by ocdash. Do not edit.",
+        f"// Personal settings: {host / HOST_POLICY_FILE}",
+        f"// Shared domains (if enabled): {Path(project) / SHARE_DIR / SHARE_FILE}",
+    ]
+    path = host / HOST_POLICY_GENERATED
+    write_private_file(path, "\n".join(header) + "\n"
+                       + json.dumps(document, indent=2) + "\n")
+    return path
+
+
+def resolved_policy(settings):
+    """`fence config show --settings <settings>` -> the resolved policy, or
+    None. Runs on the host, outside the sandbox, so it sees the real config."""
+    if not shutil.which("fence"):
+        return None
+    try:
+        proc = subprocess.run(
+            ["fence", "config", "show", "--settings", str(settings)],
+            capture_output=True, text=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_enforced_summary(project, resolved):
+    """An advisory, agent-readable note of the resolved policy (requirement 4).
+    It is not the boundary: the agent may rewrite it, which only misleads it."""
+    filesystem = (resolved or {}).get("filesystem") or {}
+    network = (resolved or {}).get("network") or {}
+    lines = ["# Enforced access for this project", "",
+             "Generated by ocdash from the resolved Fence policy. Advisory only: "
+             "the sandbox, not this file, is the boundary.", ""]
+    if resolved:
+        lines.append("## Filesystem")
+        for label, key in (("Read", "allowRead"), ("Write", "allowWrite"),
+                           ("Read denied", "denyRead"), ("Write denied", "denyWrite")):
+            values = _string_list(filesystem.get(key))
+            lines.append(f"- {label}: " + (", ".join(values) if values else "(none)"))
+        lines.append("")
+        lines.append("## Network")
+        for label, key in (("Allowed domains", "allowedDomains"),
+                           ("Denied domains", "deniedDomains")):
+            values = _string_list(network.get(key))
+            lines.append(f"- {label}: " + (", ".join(values) if values else "(none)"))
+        lines.append("")
+    else:
+        lines.extend(["The resolved policy could not be read.", ""])
+    write_private_file(Path(project) / PRIVATE_NAME / SNAPSHOT_FILE, "\n".join(lines))
+
+
+def _entries_from_document(document):
+    filesystem = document.get("filesystem") or {}
+    network = document.get("network") or {}
+    return {
+        "allowRead": _string_list(filesystem.get("allowRead")),
+        "allowWrite": _string_list(filesystem.get("allowWrite")),
+        "allowedDomains": _string_list(network.get("allowedDomains")),
+    }
+
+
+def read_personal_policy(project):
+    """The project's personal entries from the host. Read-only, so it is safe
+    to call from a status request."""
+    project_id = read_project_id(Path(project) / PRIVATE_NAME)
+    if project_id is None:
+        return empty_policy()
+    return read_policy_entries(host_dir(project_id) / HOST_POLICY_FILE)
+
+
+def policy_status(project):
+    """One of "absent" / "local", for the dashboard's labels."""
+    entries = read_personal_policy(project)
+    if entries["allowRead"] or entries["allowWrite"] or entries["allowedDomains"]:
+        return "local"
+    return "absent"
+
+
+def read_project_metadata(project):
+    """The host metadata for a project, read-only ({} if there is no id yet)."""
+    project_id = read_project_id(Path(project) / PRIVATE_NAME)
+    if project_id is None:
+        return {}
+    return read_metadata(host_dir(project_id)) or {}
+
+
+def policy_path(project):
+    """The host-side personal policy file for a project, or None."""
+    project_id = read_project_id(Path(project) / PRIVATE_NAME)
+    if project_id is None:
+        return None
+    return host_dir(project_id) / HOST_POLICY_FILE
+
+
+def shared_domains_present(project):
+    path = Path(project) / SHARE_DIR / SHARE_FILE
+    return path.is_file() and not path.is_symlink()
+
+
+def set_share_domains(project, value):
+    """Turn the opt-in shared-domains merge on or off for this project."""
+    project = Path(project)
+    ensure_private(project)
+    _, host = sync_identity(project)
+    update_metadata(host, share_domains=bool(value))
+    return bool(value)
+
+
+def migrate_project_policy(project, host):
+    """Seed the host policy from an existing project fence.json(c), once.
+
+    Runs only when the host policy does not exist yet: an existing project file
+    (which Fence discovers normally but which --settings would ignore) is
+    imported, and the file is left in place. A project with no such file is
+    scaffolded with an empty policy. Returns the source file name, or None.
+    """
+    path = Path(host) / HOST_POLICY_FILE
+    if path.exists():
+        return None
+    source = None
+    for name in LEGACY_POLICY_FILES:
+        candidate = Path(project) / name
+        if candidate.is_file() and not candidate.is_symlink():
+            source = candidate
+            break
+    if source is None:
+        write_policy_entries(path, empty_policy())
+        return None
+    try:
+        entries = read_policy_entries(source)
+        note = source.name
+    except PolicyError:
+        entries = empty_policy()
+        note = f"{source.name} (could not be read)"
+    write_policy_entries(path, entries)
+    update_metadata(host, path=str(Path(project).resolve()), migrated_from=note)
+    return source.name
+
+
+def write_project_files(project):
+    """Compose and write a project's host-side policy and its derived OpenCode
+    permissions. Returns the path to pass to `fence --settings`."""
+    project = Path(project)
+    ensure_private(project)
+    _, host = sync_identity(project)
+    migrate_project_policy(project, host)
+    metadata = read_metadata(host) or {}
+    document = compose_fence_policy(project, host, bool(metadata.get("share_domains")))
+    settings = write_fence_settings(host, document, project)
+    try:
+        write_opencode_policy(project, _entries_from_document(document),
+                              instructions=[SNAPSHOT_RELATIVE])
+    except PolicyError:
+        pass  # a hand-written opencode.json(c) is left alone
+    return settings
+
+
+def prepare_project(project):
+    """Like write_project_files, and refresh the advisory snapshot."""
+    settings = write_project_files(project)
+    write_enforced_summary(project, resolved_policy(settings))
+    return settings
+
+
+def set_personal_policy(project, allow_read, allow_write, allow_domains):
+    """Replace the host-side personal policy with the given entries."""
+    project = Path(project)
+    ensure_private(project)
+    _, host = sync_identity(project)
+    entries = empty_policy()
+    _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
+    _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
+    _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
+    write_policy_entries(host / HOST_POLICY_FILE, entries)
+    return entries
+
+
+def update_personal_policy(project, allow_read, allow_write, allow_domains):
+    """Add entries to the host-side personal policy, keeping what is there."""
+    project = Path(project)
+    ensure_private(project)
+    _, host = sync_identity(project)
+    path = host / HOST_POLICY_FILE
+    entries = read_policy_entries(path)
+    _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
+    _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
+    _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
+    write_policy_entries(path, entries)
+    return entries
 
 
 # OpenCode keeps its own permission layer on top of the sandbox. A folder Fence
@@ -468,17 +837,19 @@ def write_policy(project, entries):
 #
 # A project's rules are combined with the shared config's, not substituted for
 # them, and they win for the paths they name (verified on OpenCode 2.3.0: the
-# shared `external_directory: * deny` loses to a project allow). The file is
-# strict JSON so it can be rewritten safely, and OpenCode prefers a hand-written
-# `opencode.jsonc` over it -- exactly as Fence prefers `fence.jsonc` over
-# `fence.json` -- so its presence means "leave the OpenCode config to the user".
+# shared `external_directory: * deny` loses to a project allow). The file also
+# carries an `instructions` entry pointing at the advisory snapshot of the
+# resolved policy (.opencode-local/enforced-policy.md). It is strict JSON so it
+# can be rewritten safely, and OpenCode prefers a hand-written `opencode.jsonc`
+# over it -- exactly as Fence prefers `fence.jsonc` over `fence.json` -- so its
+# presence means "leave the OpenCode config to the user".
 OPENCODE_ACTIONS = ("external_directory", "read", "edit", "webfetch")
 
 
 def _managed_opencode(data):
     """True if `data` is a project OpenCode policy file written by this tool. We
     only rewrite files we recognise, so a hand-written opencode.json survives."""
-    if not isinstance(data, dict) or set(data) - {"$schema", "permissions"}:
+    if not isinstance(data, dict) or set(data) - {"$schema", "permissions", "instructions"}:
         return False
     if data.get("$schema") != OPENCODE_SCHEMA:
         return False
@@ -494,6 +865,9 @@ def _managed_opencode(data):
             return False
         if not isinstance(rule["resource"], str):
             return False
+    instructions = data.get("instructions", [])
+    if not isinstance(instructions, list) or not all(isinstance(i, str) for i in instructions):
+        return False
     return True
 
 
@@ -547,10 +921,10 @@ def opencode_permissions(entries):
     return rules
 
 
-def write_opencode_policy(project, entries):
+def write_opencode_policy(project, entries, instructions=()):
     """Write (or remove) the project's derived OpenCode policy file. Only ever
-    rewrites a file this tool created; if a hand-written opencode.jsonc exists,
-    which OpenCode prefers, nothing is written."""
+    rewrites a file this tool created; a hand-written opencode.jsonc (which
+    OpenCode prefers) or opencode.json is left alone."""
     status = opencode_status(project)
     if status == "shadowed":
         raise PolicyError(
@@ -563,38 +937,20 @@ def write_opencode_policy(project, entries):
     if path.is_symlink():
         raise PolicyError(f"{path} must not be a symlink")
     rules = opencode_permissions(entries)
-    if not rules:
+    snapshot = [value for value in instructions if isinstance(value, str)]
+    if not rules and not snapshot:
         # No extra access: leave no file behind, so OpenCode falls back to the
         # shared config alone.
         if path.exists():
             path.unlink()
         return
     document = {"$schema": OPENCODE_SCHEMA, "permissions": rules}
+    if snapshot:
+        document["instructions"] = snapshot
     write_private_file(path, json.dumps(document, indent=2) + "\n")
 
 
-def apply_policy(project, entries):
-    """Write both project policy files: Fence's fence.json and the OpenCode
-    permissions derived from it. Both targets are checked before either is
-    written, so a refusal leaves both untouched."""
-    # A dangling symlink reads as "absent" to the status helpers below (their
-    # existence tests follow the link), so reject both symlinks up front;
-    # otherwise fence.json would be written before opencode.json is refused.
-    for name in (POLICY_FILE, OPENCODE_FILE):
-        path = project / name
-        if path.is_symlink():
-            raise PolicyError(f"{path} must not be a symlink")
-    checks = ((read_policy(project)[0], POLICY_FILE, POLICY_JSONC),
-              (opencode_status(project), OPENCODE_FILE, OPENCODE_JSONC))
-    for status, name, preferred in checks:
-        if status == "shadowed":
-            raise PolicyError(f"{preferred} exists in this project and takes "
-                              f"precedence over {name}; edit that file instead")
-        if status == "foreign":
-            raise PolicyError(f"{name} exists but was not written by this tool; "
-                              f"edit it by hand")
-    write_policy(project, entries)
-    write_opencode_policy(project, entries)
+# ------------------------------------------------------------ validation
 
 
 def policy_folder(raw):
@@ -628,21 +984,3 @@ def _extend(entries, key, values):
     for value in values:
         if value not in entries[key]:
             entries[key].append(value)
-
-
-def update_policy(project, allow_read, allow_write, allow_domains):
-    """Add entries to the project's managed policy file, keeping what is there.
-    Returns the entries afterwards."""
-    status, entries = read_policy(project)
-    if status == "shadowed":
-        raise PolicyError(
-            f"{POLICY_JSONC} exists in this project and takes precedence over "
-            f"{POLICY_FILE}; edit that file instead")
-    if status == "foreign":
-        raise PolicyError(
-            f"{POLICY_FILE} exists but was not written by this tool; edit it by hand")
-    _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
-    _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
-    _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
-    apply_policy(project, entries)
-    return entries

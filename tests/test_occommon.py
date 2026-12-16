@@ -7,6 +7,7 @@ anywhere, including inside an ocdash sandbox.
 import base64
 import json
 import os
+import shutil
 import socket
 import tempfile
 import unittest
@@ -110,61 +111,114 @@ class StoredPortTests(unittest.TestCase):
         self.assertIsNone(occommon.stored_port(self.private))
 
 
+class IdentityTests(unittest.TestCase):
+    """Project identity: id creation, and copy/move detection."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.project = self.base / "proj"
+        self.project.mkdir()
+        occommon.ensure_private(self.project)
+        self._env = mock.patch.dict(
+            os.environ, {"XDG_CONFIG_HOME": str(self.base / "config")})
+        self._env.start()
+
+    def tearDown(self):
+        self._env.stop()
+        self.tmp.cleanup()
+
+    def test_id_is_created_and_stable(self):
+        project_id, host = occommon.sync_identity(self.project)
+        self.assertTrue(host.is_dir())
+        self.assertEqual(host.parent, occommon.host_root())
+        again, host2 = occommon.sync_identity(self.project)
+        self.assertEqual((project_id, host), (again, host2))
+        self.assertEqual(occommon.read_metadata(host)["path"],
+                         str(self.project.resolve()))
+
+    def test_a_copy_is_forked_to_a_new_id(self):
+        project_id, host = occommon.sync_identity(self.project)
+        occommon.write_policy_entries(host / occommon.HOST_POLICY_FILE,
+                                      {"allowRead": ["/r"], "allowWrite": [],
+                                       "allowedDomains": ["example.com"]})
+        copy = self.base / "copy"
+        shutil.copytree(self.project, copy)
+        copy_id, copy_host = occommon.sync_identity(copy)
+        self.assertNotEqual(copy_id, project_id)
+        self.assertNotEqual(copy_host, host)
+        self.assertEqual(occommon.read_metadata(copy_host)["path"], str(copy.resolve()))
+        # The copy inherited the settings; the original is untouched.
+        self.assertEqual(
+            occommon.read_policy_entries(copy_host / occommon.HOST_POLICY_FILE)["allowedDomains"],
+            ["example.com"])
+        self.assertEqual(occommon.read_metadata(host)["path"],
+                         str(self.project.resolve()))
+
+    def test_a_move_keeps_the_id(self):
+        project_id, host = occommon.sync_identity(self.project)
+        target = self.base / "moved"
+        shutil.move(str(self.project), str(target))
+        moved_id, moved_host = occommon.sync_identity(target)
+        self.assertEqual(moved_id, project_id)
+        self.assertEqual(moved_host, host)
+        self.assertEqual(occommon.read_metadata(host)["path"], str(target.resolve()))
+
+
 class PolicyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.project = Path(self.tmp.name)
+        self.project = Path(self.tmp.name) / "proj"
+        self.project.mkdir()
+        self.host = Path(self.tmp.name) / "host"
+        self.host.mkdir()
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_absent(self):
-        self.assertEqual(occommon.read_policy(self.project)[0], "absent")
-
-    def test_managed_policy_detection(self):
-        self.assertTrue(occommon._managed_policy({"extends": "@base"}))
-        self.assertFalse(occommon._managed_policy({"allowRead": []}))
-        self.assertFalse(occommon._managed_policy(
-            {"extends": "@base", "unexpected": 1}))
-        self.assertFalse(occommon._managed_policy(
-            {"extends": "@base", "filesystem": {"bogus": 1}}))
-
-    def test_write_then_read_is_local(self):
+    def test_write_then_read_entries_round_trip(self):
         entries = occommon.empty_policy()
         entries["allowRead"].append("/tmp/read")
         entries["allowedDomains"].append("example.com")
-        occommon.write_policy(self.project, entries)
-        status, back = occommon.read_policy(self.project)
-        self.assertEqual(status, "local")
+        path = self.host / occommon.HOST_POLICY_FILE
+        occommon.write_policy_entries(path, entries)
+        back = occommon.read_policy_entries(path)
         self.assertEqual(back["allowRead"], ["/tmp/read"])
         self.assertEqual(back["allowedDomains"], ["example.com"])
 
-    def test_jsonc_shadows_json(self):
-        (self.project / "fence.jsonc").write_text("{}")
-        self.assertEqual(occommon.read_policy(self.project)[0], "shadowed")
+    def test_missing_file_is_empty_and_broken_file_raises(self):
+        self.assertEqual(occommon.read_policy_entries(self.host / "nope"),
+                         occommon.empty_policy())
+        path = self.host / occommon.HOST_POLICY_FILE
+        path.write_text("{ not json")
         with self.assertRaises(PolicyError):
-            occommon.write_policy(self.project, occommon.empty_policy())
+            occommon.read_policy_entries(path)
 
-    def test_foreign_json_is_left_alone(self):
-        (self.project / "fence.json").write_text('{"filesystem": {}}')
-        self.assertEqual(occommon.read_policy(self.project)[0], "foreign")
-        with self.assertRaises(PolicyError):
-            occommon.write_policy(self.project, occommon.empty_policy())
+    def test_comment_lines_are_stripped(self):
+        path = self.host / occommon.HOST_POLICY_FILE
+        path.write_text('// a comment\n{\n  // another\n'
+                        '  "network": {"allowedDomains": ["x.example"]}\n}\n')
+        self.assertEqual(occommon.read_policy_entries(path)["allowedDomains"],
+                         ["x.example"])
 
-    def test_symlinked_json_is_foreign(self):
-        target = self.project / "elsewhere"
-        target.write_text("{}")
-        (self.project / "fence.json").symlink_to(target)
-        self.assertEqual(occommon.read_policy(self.project)[0], "foreign")
-
-    def test_update_policy_extends_and_deduplicates(self):
-        shared = self.project / "shared"
-        shared.mkdir()
-        occommon.update_policy(self.project, [str(shared)], None, ["Example.com"])
-        entries = occommon.update_policy(self.project, [str(shared)], None,
-                                         ["example.com"])
-        self.assertEqual(entries["allowRead"], [str(shared)])
-        self.assertEqual(entries["allowedDomains"], ["example.com"])
+    def test_compose_adds_deny_write_and_merges_shared_domains(self):
+        occommon.write_policy_entries(
+            self.host / occommon.HOST_POLICY_FILE,
+            {"allowRead": ["/r"], "allowWrite": [], "allowedDomains": ["a.example"]})
+        share = self.project / occommon.SHARE_DIR
+        share.mkdir()
+        (share / occommon.SHARE_FILE).write_text(
+            json.dumps({"allowedDomains": ["b.example"]}))
+        document = occommon.compose_fence_policy(self.project, self.host, True)
+        self.assertEqual(document["extends"], "@base")
+        self.assertEqual(document["filesystem"]["allowRead"], ["/r"])
+        self.assertEqual(document["filesystem"]["denyWrite"],
+                         list(occommon.DENY_WRITE))
+        self.assertEqual(document["network"]["allowedDomains"],
+                         ["a.example", "b.example"])
+        # With sharing off, the committed file is ignored.
+        document = occommon.compose_fence_policy(self.project, self.host, False)
+        self.assertEqual(document["network"]["allowedDomains"], ["a.example"])
 
     def test_policy_folder_validation(self):
         shared = self.project / "shared"
@@ -184,6 +238,38 @@ class PolicyTests(unittest.TestCase):
             occommon.policy_domain("*")
         with self.assertRaises(PolicyError):
             occommon.policy_domain("not a domain")
+
+    def test_migrate_imports_an_existing_project_file(self):
+        (self.project / "fence.json").write_text(json.dumps(
+            {"extends": "@base", "filesystem": {"allowRead": ["/r"]},
+             "network": {"allowedDomains": ["example.com"]}}))
+        source = occommon.migrate_project_policy(self.project, self.host)
+        self.assertEqual(source, "fence.json")
+        entries = occommon.read_policy_entries(self.host / occommon.HOST_POLICY_FILE)
+        self.assertEqual(entries["allowRead"], ["/r"])
+        self.assertEqual(entries["allowedDomains"], ["example.com"])
+        self.assertEqual(occommon.read_metadata(self.host)["migrated_from"], "fence.json")
+        # It runs once: a second call leaves the host policy alone.
+        (self.project / "fence.json").write_text("{}")
+        self.assertIsNone(occommon.migrate_project_policy(self.project, self.host))
+        self.assertEqual(
+            occommon.read_policy_entries(self.host / occommon.HOST_POLICY_FILE)["allowRead"],
+            ["/r"])
+
+    def test_migrate_prefers_jsonc_and_scaffolds_when_absent(self):
+        (self.project / "fence.json").write_text(
+            json.dumps({"filesystem": {"allowRead": ["/a"]}}))
+        (self.project / "fence.jsonc").write_text('{"filesystem": {"allowRead": ["/b"]}}')
+        occommon.migrate_project_policy(self.project, self.host)
+        self.assertEqual(
+            occommon.read_policy_entries(self.host / occommon.HOST_POLICY_FILE)["allowRead"],
+            ["/b"])
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        host2 = Path(self.tmp.name) / "host2"
+        host2.mkdir()
+        self.assertIsNone(occommon.migrate_project_policy(other, host2))
+        self.assertTrue((host2 / occommon.HOST_POLICY_FILE).exists())
 
 
 class OpenCodePolicyTests(unittest.TestCase):
@@ -205,9 +291,15 @@ class OpenCodePolicyTests(unittest.TestCase):
     def test_managed_detection(self):
         good = {"$schema": occommon.OPENCODE_SCHEMA, "permissions": []}
         self.assertTrue(occommon._managed_opencode(good))
+        self.assertTrue(occommon._managed_opencode(
+            {"$schema": occommon.OPENCODE_SCHEMA, "permissions": [],
+             "instructions": [".opencode-local/enforced-policy.md"]}))
         self.assertFalse(occommon._managed_opencode({"permissions": []}))
         self.assertFalse(occommon._managed_opencode(
             {"$schema": occommon.OPENCODE_SCHEMA, "permissions": [], "extra": 1}))
+        self.assertFalse(occommon._managed_opencode(
+            {"$schema": occommon.OPENCODE_SCHEMA, "permissions": [],
+             "instructions": "not a list"}))
         self.assertFalse(occommon._managed_opencode(
             {"$schema": occommon.OPENCODE_SCHEMA,
              "permissions": [{"action": "bogus", "resource": "*", "effect": "allow"}]}))
@@ -258,35 +350,12 @@ class OpenCodePolicyTests(unittest.TestCase):
         (self.project / "opencode.json").symlink_to(target)
         self.assertEqual(occommon.opencode_status(self.project), "foreign")
 
-    def test_apply_policy_writes_both_files(self):
-        shared = self.project / "shared"
-        shared.mkdir()
-        occommon.update_policy(self.project, [str(shared)], None, ["example.com"])
-        self.assertEqual(occommon.read_policy(self.project)[0], "local")
-        self.assertEqual(occommon.opencode_status(self.project), "local")
+    def test_instructions_are_written_and_stay_managed(self):
+        occommon.write_opencode_policy(self.project, self.entries(read=["/r"]),
+                                       instructions=[occommon.SNAPSHOT_RELATIVE])
         document = json.loads((self.project / "opencode.json").read_text())
-        actions = {rule["action"] for rule in document["permissions"]}
-        self.assertEqual(actions, {"external_directory", "webfetch"})
-
-    def test_apply_policy_refuses_when_opencode_is_shadowed(self):
-        (self.project / "opencode.jsonc").write_text("{}")
-        with self.assertRaises(PolicyError):
-            occommon.apply_policy(self.project, self.entries(read=["/r"]))
-        self.assertFalse((self.project / "fence.json").exists())
-
-    def test_apply_policy_refuses_a_dangling_opencode_symlink(self):
-        # A dangling symlink reads as "absent" to opencode_status, so this
-        # guards the "both targets checked before either is written" promise.
-        (self.project / "opencode.json").symlink_to(self.project / "missing")
-        with self.assertRaises(PolicyError):
-            occommon.apply_policy(self.project, self.entries(read=["/r"]))
-        self.assertFalse((self.project / "fence.json").exists())
-
-    def test_apply_policy_refuses_a_dangling_fence_symlink(self):
-        (self.project / "fence.json").symlink_to(self.project / "missing")
-        with self.assertRaises(PolicyError):
-            occommon.apply_policy(self.project, self.entries(read=["/r"]))
-        self.assertFalse((self.project / "opencode.json").exists())
+        self.assertEqual(document["instructions"], [occommon.SNAPSHOT_RELATIVE])
+        self.assertEqual(occommon.opencode_status(self.project), "local")
 
 
 class LockTests(unittest.TestCase):
@@ -327,22 +396,24 @@ class CommandTests(unittest.TestCase):
 
     def test_server_command(self):
         expected = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                    "fence", "-p", "1234", "--", "opencode", "serve",
-                    "--hostname", "127.0.0.1", "--port", "1234"]
-        self.assertEqual(occommon.server_command(1234), expected)
+                    "fence", "--settings", "/tmp/policy.jsonc", "-p", "1234",
+                    "--", "opencode", "serve", "--hostname", "127.0.0.1",
+                    "--port", "1234"]
+        self.assertEqual(occommon.server_command(1234, "/tmp/policy.jsonc"), expected)
 
     def test_server_command_carries_the_lock_fd(self):
-        cmd = occommon.server_command(1234, 5)
+        cmd = occommon.server_command(1234, "/tmp/p.jsonc", 5)
         self.assertEqual(cmd[:8], ["bwrap", "--dev-bind", "/", "/", "--tmpfs",
                                    "/tmp", "--sync-fd", "5"])
-        self.assertEqual(cmd[8:], ["fence", "-p", "1234", "--", "opencode",
-                                   "serve", "--hostname", "127.0.0.1",
-                                   "--port", "1234"])
+        self.assertEqual(cmd[8:], ["fence", "--settings", "/tmp/p.jsonc", "-p",
+                                   "1234", "--", "opencode", "serve",
+                                   "--hostname", "127.0.0.1", "--port", "1234"])
 
     def test_tui_command(self):
-        self.assertEqual(occommon.tui_command(),
+        self.assertEqual(occommon.tui_command("/tmp/p.jsonc"),
                          ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                          "fence", "--", "opencode", "--standalone"])
+                          "fence", "--settings", "/tmp/p.jsonc", "--", "opencode",
+                          "--standalone"])
 
 
 class SandboxEnvTests(unittest.TestCase):

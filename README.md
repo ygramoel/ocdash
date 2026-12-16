@@ -262,9 +262,12 @@ A single project can add extra folders (for example, a data folder shared with a
 few projects) or extra web domains without touching the shared config. From the
 dashboard, use the **Config** button (and **Verify** to see the resolved policy);
 from the command line, use `ocweb.py --allow-read`, `--allow-write` and
-`--allow-domain`. This writes `<project>/fence.json` for Fence and a derived
-`<project>/opencode.json` for OpenCode's own permission layer. See
-[`docs/per-project-config.md`](docs/per-project-config.md).
+`--allow-domain`. These are written to the project's **host-side** policy
+(`~/.config/ocdash/projects/<id>/policy.jsonc`) and mirrored into a derived
+`<project>/opencode.json` for OpenCode's own permission layer. The generated
+Fence policy is passed with `--settings`, and every policy-feeding project file
+is in Fence's `denyWrite`, so the agent can never rewrite its own confinement.
+See [`docs/per-project-config.md`](docs/per-project-config.md).
 
 ### Keep the private data out of Git and file sync
 

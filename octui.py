@@ -4,8 +4,9 @@
 First use: octui.py --init [PROJECT]
 Later:     octui.py [PROJECT]
 
-Per-project access, written to <project>/fence.json and the derived
-<project>/opencode.json (on top of the shared Fence and OpenCode config):
+Per-project access is written to the host-side policy
+(~/.config/ocdash/projects/<id>/policy.jsonc) and mirrored into the project's
+derived <project>/opencode.json:
     octui.py --init --allow-read ~/shared --allow-domain docs.example.com [PROJECT]
 
 Like ocweb.py, this only ever launches OpenCode through Fence, keeps the
@@ -20,7 +21,7 @@ from pathlib import Path
 import sys
 
 import occommon
-from occommon import OcError, POLICY_FILE
+from occommon import OcError
 
 
 def main():
@@ -62,11 +63,11 @@ def main():
 
     if args.allow_read or args.allow_write or args.allow_domain:
         try:
-            entries = occommon.update_policy(project, args.allow_read,
-                                             args.allow_write, args.allow_domain)
+            entries = occommon.update_personal_policy(project, args.allow_read,
+                                                      args.allow_write, args.allow_domain)
         except OcError as exc:
             parser.error(str(exc))
-        print(f"Updated {project / POLICY_FILE} and {project / occommon.OPENCODE_FILE}: "
+        print(f"Updated this project's host policy: "
               f"{len(entries['allowRead'])} read folder(s), "
               f"{len(entries['allowWrite'])} write folder(s), "
               f"{len(entries['allowedDomains'])} domain(s)", flush=True)
@@ -87,7 +88,12 @@ def main():
         parser.error(str(exc))
 
     env = occommon.sandbox_env(private)
-    cmd = occommon.tui_command(lock.sandbox_fd())
+    try:
+        settings = occommon.prepare_project(project)
+    except OcError as exc:
+        lock.release()
+        parser.error(str(exc))
+    cmd = occommon.tui_command(settings, lock.sandbox_fd())
     print(f"Project: {project}", flush=True)
     print(f"Storage: {private}", flush=True)
     print(f"Starting: {' '.join(cmd)}", flush=True)
