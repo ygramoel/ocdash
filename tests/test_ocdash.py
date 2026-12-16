@@ -278,6 +278,28 @@ class AppTests(CaseWithConfig):
         with self.assertRaises(occommon.OcError):
             self.app.set_policy(pid, {"policy_text": "{ not json"})
 
+    def test_shared_domains_text_round_trip(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        info = self.app.policy(pid)
+        self.assertTrue(info["shared_path"].endswith("shared-domains.jsonc"))
+        self.assertIn("allowedDomains", info["shared_text"])
+        result = self.app.set_policy(pid, {"shared_text": json.dumps(
+            {"allowedDomains": ["shared.example"]})})
+        self.assertIn("shared.example", result["shared_text"])
+        self.assertTrue(result["shared_present"])
+        with self.assertRaises(occommon.OcError):
+            self.app.set_policy(pid, {"shared_text": "{ not json"})
+
+    def test_edit_shared_domains_runs_the_editor(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        with mock.patch.dict(os.environ, {"VISUAL": "", "EDITOR": "true"}), \
+                mock.patch.object(ocdash.subprocess, "Popen") as popen:
+            result = self.app.edit_policy(pid, "shared")
+        self.assertTrue(popen.called)
+        self.assertTrue(result["path"].endswith("shared-domains.jsonc"))
+
     def test_changed_flag_when_the_policy_moved_on_from_the_run(self):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]

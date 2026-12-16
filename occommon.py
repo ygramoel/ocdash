@@ -443,6 +443,17 @@ POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not sha
 """
 
 
+SHARED_TEMPLATE = """// Domains this project may reach, shared with every clone through git.
+// Review before enabling: each domain is an egress path for the agent.
+// Whole-line // comments are allowed; trailing commas are not.
+{
+  "allowedDomains": [
+    // one domain per line
+  ]
+}
+"""
+
+
 def empty_policy():
     return {"allowRead": [], "allowWrite": [], "allowedDomains": []}
 
@@ -818,8 +829,37 @@ def set_policy_text(project, text):
 
 
 def shared_domains_present(project):
-    path = Path(project) / SHARE_DIR / SHARE_FILE
+    path = shared_domains_path(project)
     return path.is_file() and not path.is_symlink()
+
+
+def shared_domains_path(project):
+    return Path(project) / SHARE_DIR / SHARE_FILE
+
+
+def ensure_shared_domains(project):
+    """Create the shared-domains file (and its .ocdash directory) from the
+    template if it is missing. Returns its path."""
+    path = shared_domains_path(project)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(SHARED_TEMPLATE)
+    return path
+
+
+def set_shared_text(project, text):
+    """Write the shared-domains file verbatim, after validating it as JSONC."""
+    if not isinstance(text, str):
+        raise PolicyError("the shared domains file must be text")
+    try:
+        data = json.loads(_strip_line_comments(text))
+    except ValueError as exc:
+        raise PolicyError(f"invalid shared domains file: {exc}")
+    if not isinstance(data, dict):
+        raise PolicyError("the shared domains file must be a JSON object")
+    path = ensure_shared_domains(project)
+    path.write_text(text.rstrip("\n") + "\n")
+    return text
 
 
 def set_share_domains(project, value):

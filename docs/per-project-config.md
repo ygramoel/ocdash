@@ -56,21 +56,22 @@ dashboard and the CLI; edit the file by hand if you really want it.
 ## Editing it
 
 - **Dashboard.** Each project's **Config** button opens a dialog with:
-  - an editable text field showing the current `policy.jsonc` (a commented
-    template when the project has no entries yet), so simple changes can be made
-    in place;
-  - **Open in editor** — opens the file on the host with `$VISUAL`/`$EDITOR`
-    (or `xdg-open` if neither is set), waits for it to close, then refreshes the
-    field;
-  - **Use shared domains** (see below); and
+  - an editable field showing the personal `policy.jsonc` (a commented template
+    when the project has no entries yet), with its own **Open in editor** and
+    **Save**;
+  - a **Use shared domains** toggle and — when it is on, or the file exists — a
+    second editable field for the committed `.ocdash/shared-domains.jsonc`, with
+    its own **Open in editor** and **Save**; and
   - **Show resolved rules** — runs `fence config show --settings` and shows the
-    resolved `filesystem`, `network` and the project's `opencode.json`, so you
-    can see exactly what will apply.
+    resolved `filesystem`, `network` and the project's `opencode.json`.
 
-  **Save** writes the field and the toggle; **Close** discards unsaved edits.
-  These changes are host-side and apply when the server restarts (**Stop**,
-  then **Open**). While a server runs with an older policy, the project's row on
-  the main page says `policy changed — Stop, then Open to apply`.
+  Each **Save** is enabled only when its field (or the toggle, for the personal
+  one) has changed. **Open in editor** runs `$VISUAL`/`$EDITOR` (or `xdg-open`),
+  waits for it to close, then refreshes that field. **Close** discards unsaved
+  edits. These changes are host-side and apply when the server restarts
+  (**Stop**, then **Open**); while a server runs with an older policy, the
+  project's row says `policy changed — Stop, then Open to apply`. Saving the
+  shared file writes it into the project, so commit it to share it with clones.
 - **Command line.** `ocweb.py` (browser) and `octui.py` (terminal) take the same
   repeatable flags, which **append** to the host policy:
 

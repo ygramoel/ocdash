@@ -220,6 +220,21 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("//", text)
         self.assertEqual(occommon.read_policy_entries(path), occommon.empty_policy())
 
+    def test_shared_domains_text_round_trip(self):
+        path = occommon.shared_domains_path(self.project)
+        self.assertFalse(path.exists())
+        occommon.set_shared_text(self.project, '{"allowedDomains": ["s.example"]}')
+        self.assertTrue(path.is_file())
+        self.assertEqual(occommon.read_shared_domains(self.project), ["s.example"])
+        self.assertTrue(occommon.shared_domains_present(self.project))
+        with self.assertRaises(PolicyError):
+            occommon.set_shared_text(self.project, "{ not json")
+        # ensure_shared_domains writes the template when the file is absent.
+        other = Path(self.tmp.name) / "other"
+        other.mkdir()
+        created = occommon.ensure_shared_domains(other)
+        self.assertIn("allowedDomains", created.read_text())
+
     def test_compose_adds_deny_write_and_merges_shared_domains(self):
         occommon.write_policy_entries(
             self.host / occommon.HOST_POLICY_FILE,

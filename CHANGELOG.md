@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolved rules** action, and an **Open in editor** action that waits for the
   editor and refreshes the field. While a project's server runs with an older
   policy, its row shows `policy changed — Stop, then Open to apply`.
+- The Config dialog also edits the committed shared-domains file: when sharing
+  is on (or the file exists) a second editable field appears, with its own **Open
+  in editor** and **Save**. Each Save is enabled only when its field — or, for
+  the personal one, the toggle — has changed.
 
 ## [0.6.0] - 2026-12-14
 

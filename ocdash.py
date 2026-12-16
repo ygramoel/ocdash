@@ -706,6 +706,15 @@ class App:
                 text = None
         if text is None:
             text = occommon.POLICY_TEMPLATE
+        shared_path = occommon.shared_domains_path(path)
+        shared_text = None
+        if shared_path.is_file() and not shared_path.is_symlink():
+            try:
+                shared_text = shared_path.read_text()
+            except OSError:
+                shared_text = None
+        if shared_text is None:
+            shared_text = occommon.SHARED_TEMPLATE
         return {
             "status": occommon.policy_status(path),
             "opencode": occommon.opencode_status(path),
@@ -717,6 +726,8 @@ class App:
             "migrated_from": metadata.get("migrated_from"),
             "policy_path": str(host_policy) if host_policy else None,
             "policy_text": text,
+            "shared_path": str(shared_path),
+            "shared_text": shared_text,
         }
 
     def set_policy(self, pid, body):
@@ -724,6 +735,8 @@ class App:
         path = Path(project["path"])
         if "policy_text" in body:
             occommon.set_policy_text(path, body.get("policy_text"))
+        if "shared_text" in body:
+            occommon.set_shared_text(path, body.get("shared_text"))
         if any(key in body for key in ("allow_read", "allow_write", "allow_domains")):
             occommon.set_personal_policy(path, body.get("allow_read"),
                                          body.get("allow_write"),
@@ -756,13 +769,20 @@ class App:
         result["opencode"] = self._opencode_document(project)
         return result
 
-    def edit_policy(self, pid):
-        """Open the project's host policy file in the user's editor, on the
-        host. The file is created first if it does not exist yet."""
+    def edit_policy(self, pid, target="policy"):
+        """Open a project policy file in the user's editor, on the host. The
+        file is created first if it does not exist yet. `target` is "policy"
+        (the host-side personal policy) or "shared" (the committed shared
+        domains file)."""
         project = self.find(pid)
         path = Path(project["path"])
-        occommon.write_project_files(path)
-        policy = occommon.policy_path(path)
+        if target == "shared":
+            policy = occommon.ensure_shared_domains(path)
+        elif target in (None, "", "policy"):
+            occommon.write_project_files(path)
+            policy = occommon.policy_path(path)
+        else:
+            raise UserError("unknown policy target")
         if policy is None:
             raise UserError("could not resolve the policy file")
         command = editor_command(policy)
@@ -1016,7 +1036,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "policy/resolved":
                 return app.resolved_policy(pid)
             if action == "policy/edit":
-                return app.edit_policy(pid)
+                return app.edit_policy(pid, body.get("target"))
             project = app.find(pid)
             if action == "login":
                 return app.manager.access(project)
@@ -1094,6 +1114,7 @@ details{margin:.6rem 0}
 summary{cursor:pointer;color:var(--accent);font-weight:600}
 .help{margin:.4rem 0 .2rem 1.1rem;padding:0;color:var(--muted);font-size:.9rem}
 .help li{margin:.25rem 0}
+.row-buttons{display:flex;gap:.5rem;justify-content:flex-end;margin:.3rem 0}
 </style>
 </head>
 <body>
@@ -1169,7 +1190,6 @@ summary{cursor:pointer;color:var(--accent);font-weight:600}
   <div class="crumb" id="pol-title"></div>
   <p class="path" id="pol-projpath"></p>
   <p class="empty">Extra access for this project, on top of your common Fence config. Edit it below, or with <b>Open in editor</b>; changes apply after <b>Stop</b>, then <b>Open</b>.</p>
-  <p class="empty">Policy file: <code id="pol-path">…</code></p>
   <details id="pol-help">
     <summary>What is this?</summary>
     <ul class="help">
@@ -1180,17 +1200,28 @@ summary{cursor:pointer;color:var(--accent);font-weight:600}
       <li>Entries are merged onto the common config with Fence's merge rules: the list fields are appended and deduplicated, and other keys you add merge the same way.</li>
     </ul>
   </details>
+  <p class="empty">Policy file: <code id="pol-path">…</code></p>
+  <textarea id="pol-text" spellcheck="false" aria-label="Policy file contents"></textarea>
+  <div class="row-buttons">
+    <button id="pol-edit">Open in editor</button>
+    <button id="pol-save" class="primary" disabled>Save</button>
+  </div>
   <label class="toggle"><input type="checkbox" id="pol-share"> Use shared domains from <code>.ocdash/shared-domains.jsonc</code></label>
   <p class="empty" id="pol-share-note" hidden></p>
-  <textarea id="pol-text" spellcheck="false" aria-label="Policy file contents"></textarea>
+  <div id="pol-shared-block" hidden>
+    <p class="empty">Shared file: <code id="pol-shared-path">…</code></p>
+    <textarea id="pol-shared-text" spellcheck="false" aria-label="Shared domains file contents"></textarea>
+    <div class="row-buttons">
+      <button id="pol-shared-edit">Open in editor</button>
+      <button id="pol-shared-save" class="primary" disabled>Save</button>
+    </div>
+  </div>
   <div id="pol-warn" class="pol-warn" hidden></div>
   <div class="err" id="pol-err"></div>
   <pre id="pol-resolved" hidden></pre>
   <div class="foot">
     <button id="pol-close">Close</button>
-    <button id="pol-edit">Open in editor</button>
     <button id="pol-verify">Show resolved rules</button>
-    <button id="pol-save" class="primary">Save</button>
   </div>
 </dialog>
 </main>
@@ -1459,10 +1490,58 @@ $("mv-go").onclick = async () => {
 
 let polId = null;
 let polOriginal = "";
+let polShareOriginal = false;
+let polSharedOriginal = "";
+let polSharedPresent = false;
+
+function polSync() {
+  const policyDirty = $("pol-text").value !== polOriginal;
+  const shareChanged = $("pol-share").checked !== polShareOriginal;
+  $("pol-save").disabled = !(policyDirty || shareChanged);
+  $("pol-shared-save").disabled =
+    $("pol-shared-block").hidden || $("pol-shared-text").value === polSharedOriginal;
+}
+
+function polShowShared() {
+  $("pol-shared-block").hidden = !($("pol-share").checked || polSharedPresent);
+}
+
+function polDirty() {
+  return $("pol-text").value !== polOriginal
+    || $("pol-share").checked !== polShareOriginal
+    || (!$("pol-shared-block").hidden && $("pol-shared-text").value !== polSharedOriginal);
+}
+
+function polApplySave(d) {
+  if (d.policy_text != null) { $("pol-text").value = d.policy_text; polOriginal = d.policy_text; }
+  if (d.shared_text != null) { $("pol-shared-text").value = d.shared_text; polSharedOriginal = d.shared_text; }
+  if ("share_domains" in d) { $("pol-share").checked = !!d.share_domains; polShareOriginal = !!d.share_domains; }
+  if ("shared_present" in d) polSharedPresent = !!d.shared_present;
+  if (d.policy_path) $("pol-path").textContent = d.policy_path;
+  if (d.shared_path) $("pol-shared-path").textContent = d.shared_path;
+  polShowShared();
+  polSync();
+}
+
+function polApplyEdit(d, target) {
+  if (target === "shared") {
+    if (d.policy_text != null) { $("pol-shared-text").value = d.policy_text; polSharedOriginal = d.policy_text; }
+    if (d.path) $("pol-shared-path").textContent = d.path;
+    polSharedPresent = true;
+  } else {
+    if (d.policy_text != null) { $("pol-text").value = d.policy_text; polOriginal = d.policy_text; }
+    if (d.path) $("pol-path").textContent = d.path;
+  }
+  polShowShared();
+  polSync();
+}
+
+$("pol-text").addEventListener("input", polSync);
+$("pol-shared-text").addEventListener("input", polSync);
+$("pol-share").addEventListener("change", () => { polShowShared(); polSync(); });
 
 $("pol-close").onclick = () => {
-  if ($("pol-text").value !== polOriginal &&
-      !confirm("Discard the unsaved changes to the policy?")) return;
+  if (polDirty() && !confirm("Discard the unsaved changes?")) return;
   $("policy").close();
 };
 
@@ -1476,6 +1555,11 @@ async function showPolicy(p) {
     $("pol-text").value = d.policy_text || "";
     polOriginal = $("pol-text").value;
     $("pol-share").checked = !!d.share_domains;
+    polShareOriginal = !!d.share_domains;
+    polSharedPresent = !!d.shared_present;
+    $("pol-shared-path").textContent = d.shared_path || "";
+    $("pol-shared-text").value = d.shared_text || "";
+    polSharedOriginal = $("pol-shared-text").value;
     const notes = [];
     if (d.migrated_from) {
       notes.push("Imported the project's " + d.migrated_from + " into the host policy; ocdash no longer reads that file.");
@@ -1500,7 +1584,8 @@ async function showPolicy(p) {
     }
     $("pol-err").textContent = "";
     $("pol-resolved").hidden = true;
-    $("pol-save").disabled = false;
+    polShowShared();
+    polSync();
     $("policy").showModal();
   } catch (e) { banner(e.message); }
 }
@@ -1511,29 +1596,37 @@ $("pol-save").onclick = async () => {
     const d = await api("/api/projects/" + polId + "/policy",
                         { policy_text: $("pol-text").value,
                           share_domains: $("pol-share").checked });
-    $("pol-text").value = d.policy_text || $("pol-text").value;
-    polOriginal = $("pol-text").value;
-    $("pol-path").textContent = d.policy_path || $("pol-path").textContent;
+    polApplySave(d);
     $("pol-err").textContent = "Saved. To apply: if the server is running, Stop it, then Open the project.";
   } catch (e) { $("pol-err").textContent = e.message; }
 };
 
-$("pol-edit").onclick = async () => {
+$("pol-shared-save").onclick = async () => {
   $("pol-err").textContent = "";
-  $("pol-edit").disabled = true;
   try {
-    const d = await api("/api/projects/" + polId + "/policy/edit", {});
-    if (d.policy_text != null) {
-      $("pol-text").value = d.policy_text;
-      polOriginal = d.policy_text;
-    }
-    $("pol-path").textContent = d.path;
+    const d = await api("/api/projects/" + polId + "/policy",
+                        { shared_text: $("pol-shared-text").value });
+    polApplySave(d);
+    $("pol-err").textContent = "Saved the shared domains file. Commit it to share it with clones.";
+  } catch (e) { $("pol-err").textContent = e.message; }
+};
+
+async function polEdit(target) {
+  $("pol-err").textContent = "";
+  const button = target === "shared" ? $("pol-shared-edit") : $("pol-edit");
+  button.disabled = true;
+  try {
+    const d = await api("/api/projects/" + polId + "/policy/edit", { target: target });
+    polApplyEdit(d, target);
     $("pol-err").textContent = d.still_open
       ? "The editor is still open; reopen this dialog to see the result."
       : "Edited with " + d.command + ". Reopen the project (Stop, then Open) to apply Fence changes.";
   } catch (e) { $("pol-err").textContent = e.message; }
-  finally { $("pol-edit").disabled = false; }
-};
+  finally { button.disabled = false; }
+}
+
+$("pol-edit").onclick = () => polEdit("policy");
+$("pol-shared-edit").onclick = () => polEdit("shared");
 
 $("pol-verify").onclick = async () => {
   const box = $("pol-resolved");
@@ -1543,7 +1636,6 @@ $("pol-verify").onclick = async () => {
     const d = await api("/api/projects/" + polId + "/policy/resolved");
     if (d.error) { box.textContent = d.error; return; }
     const parts = [];
-    if (d.chain) parts.push(d.chain, "");
     parts.push("filesystem: " + JSON.stringify(d.filesystem, null, 2));
     parts.push("network: " + JSON.stringify(d.network, null, 2));
     parts.push("opencode.json permissions: " +

@@ -286,12 +286,13 @@ it; if the exposure fails, the `instructions` entry is skipped harmlessly.
 
 ## Dashboard changes
 
-- **Config dialog**: shows the project name and path and the host policy path; an
-  editable text field with the current `policy.jsonc` (a commented template when
-  empty); a **Use shared domains** toggle; **Open in editor**
-  (`$VISUAL`/`$EDITOR`, else `xdg-open`; waits for the editor, then refreshes);
-  and **Show resolved rules** (`fence config show --settings`). The old
-  read/write/domain form is gone.
+- **Config dialog**: shows the project name and path; an editable field for the
+  host `policy.jsonc` (a commented template when empty) with its own **Open in
+  editor** and **Save**; a **Use shared domains** toggle and, when on (or the
+  file exists), a second editable field for `.ocdash/shared-domains.jsonc` with
+  its own controls; and **Show resolved rules** (`fence config show --settings`).
+  Each Save is enabled only when its field — or, for the personal one, the
+  toggle — changed. The old read/write/domain form is gone.
 - **Status labels**: show share state and a `policy changed — Stop, then Open`
   marker when the running server's policy is older than the file on disk.
 - **Lifecycle**: `move_project` updates `project.json` in place (id unchanged);
