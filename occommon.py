@@ -8,6 +8,7 @@ and sandbox command, and manages the project-local Fence policy.
 
 import base64
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -802,12 +803,22 @@ def policy_path(project):
     return host_dir(project_id) / HOST_POLICY_FILE
 
 
-def settings_path(project):
-    """The generated effective policy file for a project, or None."""
-    project_id = read_project_id(Path(project) / PRIVATE_NAME)
+def policy_digest(project):
+    """A digest of the effective policy as it would be composed *now*, from the
+    source files. The dashboard uses it to tell when a running server's policy
+    is stale (its sandbox read an older composed policy). None if it cannot be
+    composed."""
+    project = Path(project)
+    project_id = read_project_id(project / PRIVATE_NAME)
     if project_id is None:
         return None
-    return host_dir(project_id) / HOST_POLICY_GENERATED
+    host = host_dir(project_id)
+    metadata = read_metadata(host) or {}
+    try:
+        document = compose_fence_policy(project, host, bool(metadata.get("share_domains")))
+    except PolicyError:
+        return None
+    return hashlib.sha256(json.dumps(document, sort_keys=True).encode()).hexdigest()
 
 
 def set_policy_text(project, text):
@@ -893,12 +904,10 @@ def migrate_project_policy(project, host):
         return None
     try:
         entries = read_policy_entries(source)
-        note = source.name
     except PolicyError:
         entries = empty_policy()
-        note = f"{source.name} (could not be read)"
     write_policy_entries(path, entries)
-    update_metadata(host, path=str(Path(project).resolve()), migrated_from=note)
+    update_metadata(host, path=str(Path(project).resolve()), migrated_from=source.name)
     return source.name
 
 

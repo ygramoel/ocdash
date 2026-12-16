@@ -254,6 +254,15 @@ class AppTests(CaseWithConfig):
         self.assertEqual(result["migrated_from"], "fence.json")
         self.assertTrue(result["policy_path"].endswith("policy.jsonc"))
 
+    def test_migration_note_clears_when_the_old_file_is_removed(self):
+        directory = self.make_dir("proj")
+        (directory / "fence.json").write_text(json.dumps(
+            {"filesystem": {"allowRead": ["/r"]}}))
+        pid = self.app.add_project(str(directory))["id"]
+        self.assertEqual(self.app.set_policy(pid, {})["migrated_from"], "fence.json")
+        (directory / "fence.json").unlink()
+        self.assertIsNone(self.app.policy(pid)["migrated_from"])
+
     def test_edit_policy_runs_the_editor(self):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]
@@ -306,11 +315,24 @@ class AppTests(CaseWithConfig):
         occommon.write_project_files(Path(directory))
         run = ocdash.Run(None, "pw")
         run.state = "running"
-        run.settings_digest = ocdash.digest(
-            occommon.settings_path(Path(directory)))
+        run.settings_digest = occommon.policy_digest(Path(directory))
         self.app.manager.runs[pid] = run
         self.assertFalse(self.app.manager.info(self.app.find(pid))["changed"])
         self.app.set_policy(pid, {"allow_domains": ["new.example"]})
+        self.assertTrue(self.app.manager.info(self.app.find(pid))["changed"])
+
+    def test_changed_flag_notices_a_hand_edited_policy(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        occommon.write_project_files(Path(directory))
+        run = ocdash.Run(None, "pw")
+        run.state = "running"
+        run.settings_digest = occommon.policy_digest(Path(directory))
+        self.app.manager.runs[pid] = run
+        self.assertFalse(self.app.manager.info(self.app.find(pid))["changed"])
+        # An edit straight to the source file is noticed too (not only a save).
+        occommon.set_policy_text(Path(directory), json.dumps(
+            {"network": {"allowedDomains": ["hand.example"]}}))
         self.assertTrue(self.app.manager.info(self.app.find(pid))["changed"])
 
     def test_log_tail_without_a_log_is_empty(self):

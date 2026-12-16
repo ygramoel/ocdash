@@ -45,7 +45,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Config dialog also edits the committed shared-domains file: when sharing
   is on (or the file exists) a second editable field appears, with its own **Open
   in editor** and **Save**. Each Save is enabled only when its field — or, for
-  the personal one, the toggle — has changed.
+  the shared-domains one, the **Use shared domains** toggle — has changed.
+- The **Use shared domains** toggle is saved together with the shared-domains
+  field; the "To apply" hint appears only while a server is running; the
+  migration note clears once the imported file is removed; and **Access**/**Log**
+  are muted. A running project's row says `config changed — Stop, then Open to
+  apply`, based on the source policy (a hand edit counts, not only a save).
 
 ## [0.6.0] - 2026-12-14
 

@@ -65,8 +65,8 @@ dashboard and the CLI; edit the file by hand if you really want it.
   - **Show resolved rules** — runs `fence config show --settings` and shows the
     resolved `filesystem`, `network` and the project's `opencode.json`.
 
-  Each **Save** is enabled only when its field (or the toggle, for the personal
-  one) has changed. **Open in editor** runs `$VISUAL`/`$EDITOR` (or `xdg-open`),
+  Each **Save** is enabled only when its field — or, for the shared-domains
+  one, the **Use shared domains** toggle — has changed. **Open in editor** runs `$VISUAL`/`$EDITOR` (or `xdg-open`),
   waits for it to close, then refreshes that field. **Close** discards unsaved
   edits. These changes are host-side and apply when the server restarts
   (**Stop**, then **Open**); while a server runs with an older policy, the
@@ -164,7 +164,8 @@ Before this design, a project's extra access lived in `<project>/fence.json`
 time ocdash opens such a project it **imports** those entries into the host
 `policy.jsonc` (preferring `fence.jsonc`) and records the source file in
 `project.json` as `migrated_from`; the old file is left in place but is no longer
-read by ocdash. The dashboard's Config dialog shows a note when this happened.
+read by ocdash. The dashboard's Config dialog shows a note when this happened;
+the note disappears once you remove the old file from the project.
 
 ## Personal paths
 

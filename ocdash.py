@@ -136,14 +136,6 @@ def editor_command(path):
     return None
 
 
-def digest(path):
-    """A content hash of a file, or None if it cannot be read."""
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
-        return None
-
-
 def project_id(path):
     return hashlib.sha256(path.encode()).hexdigest()[:12]
 
@@ -296,10 +288,11 @@ class Manager:
         # If we are not the one running it, report a lock held by another tool
         # (a terminal session, or ocdash.py / ocweb.py in another process).
         in_use = None if active else occommon.lock_status(path / PRIVATE_NAME)
-        # A running server keeps the policy it started with; if the generated
-        # policy has changed since, the change is not applied yet.
+        # A running server keeps the policy it started with; if the composed
+        # policy has changed since (an edit to policy.jsonc or the shared file),
+        # the change is not applied yet.
         changed = bool(active and run.settings_digest is not None
-                       and digest(occommon.settings_path(path)) != run.settings_digest)
+                       and occommon.policy_digest(path) != run.settings_digest)
         return {
             "id": project["id"],
             "name": path.name or str(path),
@@ -374,7 +367,7 @@ class Manager:
                 raise UserError(f"could not start Fence: {exc}")
             run = Run(proc, password)
             run.warning = warning
-            run.settings_digest = digest(settings)
+            run.settings_digest = occommon.policy_digest(path)
             run.project_lock = project_lock
             self.runs[project["id"]] = run
         threading.Thread(target=self._watch, args=(project, run), daemon=True).start()
@@ -715,6 +708,9 @@ class App:
                 shared_text = None
         if shared_text is None:
             shared_text = occommon.SHARED_TEMPLATE
+        migrated = metadata.get("migrated_from")
+        if migrated and not (path / migrated).exists():
+            migrated = None  # the imported file is gone; drop the note
         return {
             "status": occommon.policy_status(path),
             "opencode": occommon.opencode_status(path),
@@ -723,7 +719,7 @@ class App:
             "allow_domains": entries["allowedDomains"],
             "share_domains": bool(metadata.get("share_domains")),
             "shared_present": occommon.shared_domains_present(path),
-            "migrated_from": metadata.get("migrated_from"),
+            "migrated_from": migrated,
             "policy_path": str(host_policy) if host_policy else None,
             "policy_text": text,
             "shared_path": str(shared_path),
@@ -1084,6 +1080,8 @@ li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding
 .state{font-size:.85rem;margin-top:.15rem}
 .state.running{color:var(--ok)}.state.failed,.state.missing{color:var(--bad)}.state.starting,.state.stopped{color:var(--muted)}
 .actions{display:flex;gap:.4rem;flex-wrap:wrap}
+.actions button.subtle{background:transparent;border-color:transparent;color:var(--muted);padding:.3rem .4rem}
+.actions button.subtle:hover{border-color:var(--line);color:var(--fg)}
 button,a.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem;cursor:pointer;text-decoration:none;display:inline-block}
 button:hover,a.btn:hover{border-color:var(--accent)}
 button:disabled{opacity:.5;cursor:default}
@@ -1295,7 +1293,7 @@ function render(state) {
       : "";
     const lockNote = p.in_use ? " · in use by " + lockWhat : "";
     const warnNote = p.warning ? " · " + p.warning : "";
-    const changedNote = p.changed ? " · policy changed — Stop, then Open to apply" : "";
+    const changedNote = p.changed ? " · config changed — Stop, then Open to apply" : "";
     const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
@@ -1312,9 +1310,9 @@ function render(state) {
           ? el("button", { class: "btn primary", disabled: true, title: "This project is already open in " + lockWhat }, "Open")
           : el("a", { class: "btn primary", href: "/open/" + p.id, target: "ocdash-" + p.id, title: "Open the project, reusing its tab if already open and starting its server if it is not running" }, "Open")),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
-        el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
+        el("button", { class: "subtle", disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),
-        el("button", { onclick: () => showLog(p) }, "Log"),
+        el("button", { class: "subtle", onclick: () => showLog(p) }, "Log"),
         el("button", { onclick: () => showTranscript(p) }, "Transcript"),
         el("button", { disabled: !p.exists || !!p.in_use || active,
           title: !p.exists ? "The project directory is missing"
@@ -1493,17 +1491,20 @@ let polOriginal = "";
 let polShareOriginal = false;
 let polSharedOriginal = "";
 let polSharedPresent = false;
+let polRunning = false;
 
 function polSync() {
-  const policyDirty = $("pol-text").value !== polOriginal;
+  $("pol-save").disabled = $("pol-text").value === polOriginal;
   const shareChanged = $("pol-share").checked !== polShareOriginal;
-  $("pol-save").disabled = !(policyDirty || shareChanged);
-  $("pol-shared-save").disabled =
-    $("pol-shared-block").hidden || $("pol-shared-text").value === polSharedOriginal;
+  const sharedChanged = !$("pol-shared-block").hidden
+    && $("pol-shared-text").value !== polSharedOriginal;
+  $("pol-shared-save").disabled = !(shareChanged || sharedChanged);
 }
 
 function polShowShared() {
-  $("pol-shared-block").hidden = !($("pol-share").checked || polSharedPresent);
+  const shareChanged = $("pol-share").checked !== polShareOriginal;
+  $("pol-shared-block").hidden =
+    !($("pol-share").checked || polSharedPresent || shareChanged);
 }
 
 function polDirty() {
@@ -1549,6 +1550,7 @@ async function showPolicy(p) {
   try {
     const d = await api("/api/projects/" + p.id + "/policy");
     polId = p.id;
+    polRunning = (p.state === "running" || p.state === "starting");
     $("pol-title").textContent = p.name + " – project policy";
     $("pol-projpath").textContent = p.path;
     $("pol-path").textContent = d.policy_path || "(created when you first open or save)";
@@ -1562,7 +1564,7 @@ async function showPolicy(p) {
     polSharedOriginal = $("pol-shared-text").value;
     const notes = [];
     if (d.migrated_from) {
-      notes.push("Imported the project's " + d.migrated_from + " into the host policy; ocdash no longer reads that file.");
+      notes.push("Imported the project's " + d.migrated_from + " into the host policy; ocdash no longer reads that file. Remove " + d.migrated_from + " from the project to clear this note.");
     }
     if (d.opencode === "shadowed") {
       notes.push("This project has an opencode.jsonc, which OpenCode prefers; the derived permissions are not used.");
@@ -1594,10 +1596,11 @@ $("pol-save").onclick = async () => {
   $("pol-err").textContent = "";
   try {
     const d = await api("/api/projects/" + polId + "/policy",
-                        { policy_text: $("pol-text").value,
-                          share_domains: $("pol-share").checked });
+                        { policy_text: $("pol-text").value });
     polApplySave(d);
-    $("pol-err").textContent = "Saved. To apply: if the server is running, Stop it, then Open the project.";
+    $("pol-err").textContent = polRunning
+      ? "Saved. To apply: Stop the server, then Open the project."
+      : "Saved.";
   } catch (e) { $("pol-err").textContent = e.message; }
 };
 
@@ -1605,9 +1608,11 @@ $("pol-shared-save").onclick = async () => {
   $("pol-err").textContent = "";
   try {
     const d = await api("/api/projects/" + polId + "/policy",
-                        { shared_text: $("pol-shared-text").value });
+                        { share_domains: $("pol-share").checked,
+                          shared_text: $("pol-shared-text").value });
     polApplySave(d);
-    $("pol-err").textContent = "Saved the shared domains file. Commit it to share it with clones.";
+    $("pol-err").textContent = "Saved the shared domains file. Commit it to share it with clones."
+      + (polRunning ? " To apply: Stop the server, then Open the project." : "");
   } catch (e) { $("pol-err").textContent = e.message; }
 };
 
