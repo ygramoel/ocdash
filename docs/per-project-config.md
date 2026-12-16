@@ -1,5 +1,10 @@
 # Per-project configuration
 
+> **Note:** this describes the current behaviour. A redesign that moves the
+> effective Fence policy off the project directory and makes every
+> policy-feeding file non-writable by the agent is described in
+> [`design-host-side-policy.md`](design-host-side-policy.md).
+
 By default there is one shared configuration and every project uses it:
 
 - **Fence:** `~/.config/fence/fence.jsonc` — which folders, domains and commands
