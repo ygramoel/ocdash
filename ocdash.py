@@ -1080,8 +1080,6 @@ li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding
 .state{font-size:.85rem;margin-top:.15rem}
 .state.running{color:var(--ok)}.state.failed,.state.missing{color:var(--bad)}.state.starting,.state.stopped{color:var(--muted)}
 .actions{display:flex;gap:.4rem;flex-wrap:wrap}
-.actions button.subtle{background:transparent;border-color:transparent;color:var(--muted);padding:.3rem .4rem}
-.actions button.subtle:hover{border-color:var(--line);color:var(--fg)}
 button,a.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem;cursor:pointer;text-decoration:none;display:inline-block}
 button:hover,a.btn:hover{border-color:var(--accent)}
 button:disabled{opacity:.5;cursor:default}
@@ -1310,9 +1308,9 @@ function render(state) {
           ? el("button", { class: "btn primary", disabled: true, title: "This project is already open in " + lockWhat }, "Open")
           : el("a", { class: "btn primary", href: "/open/" + p.id, target: "ocdash-" + p.id, title: "Open the project, reusing its tab if already open and starting its server if it is not running" }, "Open")),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
-        el("button", { class: "subtle", disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
+        el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),
-        el("button", { class: "subtle", onclick: () => showLog(p) }, "Log"),
+        el("button", { onclick: () => showLog(p) }, "Log"),
         el("button", { onclick: () => showTranscript(p) }, "Transcript"),
         el("button", { disabled: !p.exists || !!p.in_use || active,
           title: !p.exists ? "The project directory is missing"

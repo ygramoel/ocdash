@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-20
+
 ### Security
 
 - The per-project Fence policy is now generated on the **host**
@@ -47,10 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in editor** and **Save**. Each Save is enabled only when its field — or, for
   the shared-domains one, the **Use shared domains** toggle — has changed.
 - The **Use shared domains** toggle is saved together with the shared-domains
-  field; the "To apply" hint appears only while a server is running; the
-  migration note clears once the imported file is removed; and **Access**/**Log**
-  are muted. A running project's row says `config changed — Stop, then Open to
-  apply`, based on the source policy (a hand edit counts, not only a save).
+  field; the "To apply" hint appears only while a server is running; and the
+  migration note clears once the imported file is removed. A running project's
+  row says `config changed — Stop, then Open to apply`, based on the source
+  policy (a hand edit counts, not only a save).
 
 ## [0.6.0] - 2026-12-14
 
@@ -180,7 +182,8 @@ Initial public release.
 - Example `fence.jsonc` and `opencode.jsonc` under `examples/`.
 - `docs/`: an introduction, a per-project configuration guide, and design notes.
 
-[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.6.0
 [0.5.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.5.0
 [0.4.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.4.0
