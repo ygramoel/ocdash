@@ -347,6 +347,8 @@ build, so it was deferred.
 
 ## Part 4 — Open items
 
+- Dashboard usability work is tracked in
+  [`dashboard-ux.md`](dashboard-ux.md).
 - Run the OpenCode **desktop app** against a project's sandboxed
   `opencode serve` (a GUI client, so the agent stays inside Fence), rather than
   sandboxing the Electron app itself: that would need a display socket (Wayland;
