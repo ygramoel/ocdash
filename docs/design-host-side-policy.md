@@ -93,9 +93,10 @@ lands in git by default.
 
 `opencode.json` is strict JSON (rewritten in place, as today). The two
 ocdash-owned JSONC files (`policy.jsonc`, the generated `fence.jsonc`) are read
-with a tiny "strip whole-line `//` comments" helper, because the standard library
-has no JSONC parser. **Whole-line comments only; trailing commas are not
-supported** — the templates say so.
+with a tiny JSONC helper — strip whole-line `//` comments, then a trailing comma
+— because the standard library has no JSONC parser. **Whole-line comments only**;
+a trailing comma is accepted. Comment lines are blanked rather than removed, so a
+parse error still points at the person's own line.
 
 ## Project identity: copy and move detection
 
@@ -183,7 +184,8 @@ more defensive alternative if a future launcher might use another cwd.
 ```jsonc
 // Personal access for this project, on this computer. Not shared with clones:
 // put machine-specific paths here.
-// Whole-line // comments are allowed; trailing commas are not.
+// Whole-line // comments are allowed; list items are comma-separated, and a
+// trailing comma is accepted.
 {
   "filesystem": {
     // "allowRead":  ["~/shared-docs"],

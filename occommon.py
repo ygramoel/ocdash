@@ -421,7 +421,8 @@ def tui_command(settings, sync_fd=None, expose=()):
 # Written when a project has no personal entries yet, so the file documents the
 # three things a project can add. Whole-line comments and empty arrays only.
 POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not shared with clones.
-// Whole-line // comments are allowed; trailing commas are not.
+// Whole-line // comments are allowed. List items are comma-separated (not
+// comma-terminated); a trailing comma before ] or } is accepted too.
 //
 // These entries are merged onto your common Fence config
 // (~/.config/fence/fence.json) with Fence's merge rules: the list fields below
@@ -429,15 +430,15 @@ POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not sha
 {
   "filesystem": {
     "allowRead": [
-      // one path per line
+      // one path per line, e.g. "~/shared/reference-data"
     ],
     "allowWrite": [
-      // one path per line
+      // one path per line, e.g. "~/shared/scratch"
     ]
   },
   "network": {
     "allowedDomains": [
-      // one domain per line
+      // one domain per line, e.g. "docs.example.com"
     ]
   }
 }
@@ -446,10 +447,11 @@ POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not sha
 
 SHARED_TEMPLATE = """// Domains this project may reach, shared with every clone through git.
 // Review before enabling: each domain is an egress path for the agent.
-// Whole-line // comments are allowed; trailing commas are not.
+// Whole-line // comments are allowed. List items are comma-separated (not
+// comma-terminated); a trailing comma before ] or } is accepted too.
 {
   "allowedDomains": [
-    // one domain per line
+    // one domain per line, e.g. "docs.example.com"
   ]
 }
 """
@@ -588,10 +590,65 @@ def sync_identity(project):
 
 
 def _strip_line_comments(text):
-    """Drop whole-line // comments. ocdash's JSONC keeps it that simple (the
-    templates say so); the standard library has no JSONC parser."""
-    return "\n".join(line for line in text.splitlines()
-                     if not line.lstrip().startswith("//"))
+    """Blank out whole-line // comments. ocdash's JSONC keeps it that simple
+    (the templates say so); the standard library has no JSONC parser. A comment
+    line becomes spaces of the same length, so line numbers and character
+    offsets in a parse error still point at the person's own text."""
+    return "\n".join(" " * len(line) if line.lstrip().startswith("//") else line
+                     for line in text.splitlines())
+
+
+def _strip_trailing_commas(text):
+    """Drop a comma followed only by whitespace before `]` or `}`, so a trailing
+    comma is accepted; the standard library rejects it. Commas inside strings
+    are left alone."""
+    out = []
+    in_string = escaped = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if in_string:
+            out.append(char)
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+            out.append(char)
+        elif char == ",":
+            following = index + 1
+            while following < len(text) and text[following] in " \t\r\n":
+                following += 1
+            if following < len(text) and text[following] in "}]":
+                index += 1
+                continue
+            out.append(char)
+        else:
+            out.append(char)
+        index += 1
+    return "".join(out)
+
+
+def _parse_jsonc(text):
+    """Parse ocdash's JSONC: whole-line // comments, then an optional trailing
+    comma, then strict JSON."""
+    return json.loads(_strip_trailing_commas(_strip_line_comments(text)))
+
+
+def _invalid_json(label, text, exc):
+    """A parse-error message that names the person's own line. The line number
+    is trustworthy because _strip_line_comments keeps line positions."""
+    message = f"{label}: {exc}"
+    line = getattr(exc, "lineno", None)
+    lines = text.splitlines()
+    if isinstance(line, int) and 1 <= line <= len(lines):
+        snippet = lines[line - 1].strip()
+        if snippet:
+            message += f" near: {snippet}"
+    return message
 
 
 def _read_json_object(path):
@@ -599,9 +656,13 @@ def _read_json_object(path):
     if path.is_symlink() or not path.exists():
         return None
     try:
-        return json.loads(_strip_line_comments(path.read_text()))
+        text = path.read_text()
     except (OSError, ValueError) as exc:
         raise PolicyError(f"cannot read {path}: {exc}")
+    try:
+        return _parse_jsonc(text)
+    except ValueError as exc:
+        raise PolicyError(_invalid_json(f"cannot read {path}", text, exc))
 
 
 def read_policy_entries(path):
@@ -637,7 +698,8 @@ def write_policy_entries(path, entries):
     if entries["allowedDomains"]:
         document["network"] = {"allowedDomains": entries["allowedDomains"]}
     header = ("// Personal access for this project, on this computer. Not shared\n"
-              "// with clones. Whole-line // comments only; no trailing commas.\n")
+              "// with clones. Whole-line // comments are allowed; list items are\n"
+              "// comma-separated, and a trailing comma is accepted.\n")
     write_private_file(Path(path), header + json.dumps(document, indent=2) + "\n")
 
 
@@ -827,9 +889,9 @@ def set_policy_text(project, text):
     if not isinstance(text, str):
         raise PolicyError("the policy must be text")
     try:
-        data = json.loads(_strip_line_comments(text))
+        data = _parse_jsonc(text)
     except ValueError as exc:
-        raise PolicyError(f"invalid policy: {exc}")
+        raise PolicyError(_invalid_json("invalid policy", text, exc))
     if not isinstance(data, dict):
         raise PolicyError("the policy must be a JSON object")
     project = Path(project)
@@ -863,9 +925,9 @@ def set_shared_text(project, text):
     if not isinstance(text, str):
         raise PolicyError("the shared domains file must be text")
     try:
-        data = json.loads(_strip_line_comments(text))
+        data = _parse_jsonc(text)
     except ValueError as exc:
-        raise PolicyError(f"invalid shared domains file: {exc}")
+        raise PolicyError(_invalid_json("invalid shared domains file", text, exc))
     if not isinstance(data, dict):
         raise PolicyError("the shared domains file must be a JSON object")
     path = ensure_shared_domains(project)

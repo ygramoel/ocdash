@@ -175,6 +175,26 @@ class IdentityTests(unittest.TestCase):
         with self.assertRaises(PolicyError):
             occommon.set_policy_text(self.project, "{ not json")
 
+    def test_set_policy_text_accepts_a_trailing_comma(self):
+        occommon.set_policy_text(
+            self.project,
+            '{\n  "network": {"allowedDomains": ["x.example",]},\n}')
+        path = occommon.policy_path(self.project)
+        self.assertEqual(occommon.read_policy_entries(path)["allowedDomains"],
+                         ["x.example"])
+
+    def test_policy_error_points_at_the_offending_line(self):
+        text = ("// first comment\n"
+                "// second comment\n"
+                "{\n"
+                '  "allowedDomains": [bare.example]\n'
+                "}\n")
+        with self.assertRaises(PolicyError) as caught:
+            occommon.set_policy_text(self.project, text)
+        message = str(caught.exception)
+        self.assertIn("line 4", message)          # not shifted by the comments
+        self.assertIn("bare.example", message)     # the person's own line
+
 
 class PolicyTests(unittest.TestCase):
     def setUp(self):
@@ -211,6 +231,22 @@ class PolicyTests(unittest.TestCase):
                         '  "network": {"allowedDomains": ["x.example"]}\n}\n')
         self.assertEqual(occommon.read_policy_entries(path)["allowedDomains"],
                          ["x.example"])
+
+    def test_trailing_comma_is_accepted(self):
+        path = self.host / occommon.HOST_POLICY_FILE
+        path.write_text('{\n  "network": {"allowedDomains": ["x.example",]},\n}\n')
+        self.assertEqual(occommon.read_policy_entries(path)["allowedDomains"],
+                         ["x.example"])
+
+    def test_a_comma_inside_a_string_survives(self):
+        path = self.host / occommon.HOST_POLICY_FILE
+        path.write_text('{"filesystem": {"allowRead": ["/data,}"]}}')
+        self.assertEqual(occommon.read_policy_entries(path)["allowRead"],
+                         ["/data,}"])
+
+    def test_templates_show_a_quoted_example(self):
+        self.assertIn('"docs.example.com"', occommon.POLICY_TEMPLATE)
+        self.assertIn('"docs.example.com"', occommon.SHARED_TEMPLATE)
 
     def test_empty_entries_write_the_self_documenting_template(self):
         path = self.host / occommon.HOST_POLICY_FILE

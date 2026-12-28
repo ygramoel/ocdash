@@ -32,9 +32,9 @@ otherwise use to influence the policy (`fence.json(c)`, `opencode.json(c)`,
 effective policy is passed with `--settings`, Fence does not read a project
 `fence.json(c)` at all while ocdash runs it.
 
-`policy.jsonc` is JSONC with **whole-line `//` comments only** (no trailing
-commas). List fields are appended to the base and deduplicated, so you only add
-what is missing:
+`policy.jsonc` is JSONC with **whole-line `//` comments only**. List items are
+comma-separated, and a trailing comma is accepted. List fields are appended to
+the base and deduplicated, so you only add what is missing:
 
 ```jsonc
 {

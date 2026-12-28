@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The Config dialog's policy editor no longer rejects a trailing comma before `]`
+  or `}`, and a parse error now points at the line **as written** (comment lines
+  used to shift the reported number). The scaffolding templates show a quoted
+  example for each list, so a bare hostname is not mistaken for a valid entry.
+
 ## [0.7.0] - 2026-12-20
 
 ### Security

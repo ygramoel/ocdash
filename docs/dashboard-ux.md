@@ -96,7 +96,8 @@ Behaviour and decisions:
   (shadowed) or an `opencode.json` the dashboard did not write (foreign).
 
 The scaffolding templates are `occommon.POLICY_TEMPLATE` and
-`occommon.SHARED_TEMPLATE` (commented, empty arrays, whole-line `//` only).
+`occommon.SHARED_TEMPLATE` (commented, empty arrays, whole-line `//` only, a
+quoted example per list, and an optional trailing comma).
 
 ## Applied vs stale
 
