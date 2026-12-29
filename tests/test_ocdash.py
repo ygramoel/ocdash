@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -21,6 +22,40 @@ from tests.test_octranscript import write_session_db
 import occommon
 import octranscript
 import ocdash
+
+
+def write_project_db(project, projects, sessions=()):
+    """Write a minimal OpenCode database with the tables the move repair touches.
+
+    ``projects`` are ``{"id", "worktree", "vcs"?, "name"?}`` and ``sessions``
+    are ``{"id", "project_id", "directory", "path"?, "title"?}``. Only the
+    columns ocdash's repair reads are present."""
+    db = Path(project) / ".opencode-local" / "data" / "opencode" / "opencode.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    con = sqlite3.connect(db)
+    con.executescript(
+        """
+        create table project (
+            id text primary key, worktree text not null, vcs text, name text);
+        create table session_v2 (
+            id text primary key, project_id text not null, directory text,
+            path text, title text);
+        create table permission (id text primary key, project_id text not null);
+        create table worktree (project_id text not null, directory text not null);
+        create table project_directory (
+            project_id text not null, directory text not null);
+        """)
+    for project_row in projects:
+        con.execute("insert into project values (?,?,?,?)",
+                    (project_row["id"], project_row["worktree"],
+                     project_row.get("vcs"), project_row.get("name")))
+    for session in sessions:
+        con.execute("insert into session_v2 values (?,?,?,?,?)",
+                    (session["id"], session["project_id"], session["directory"],
+                     session.get("path", ""), session.get("title")))
+    con.commit()
+    con.close()
+    return db
 
 
 class HelperTests(unittest.TestCase):
@@ -450,6 +485,97 @@ class MoveTests(CaseWithConfig):
     def test_move_unknown_project(self):
         with self.assertRaises(ocdash.UserError):
             self.app.move_project("0" * 12, str(self.base / "work" / "renamed"))
+
+
+class RepointTests(CaseWithConfig):
+    """Moving a plain (non-git) project re-keys its OpenCode database, so the
+    project keeps its name and sessions. A git project needs nothing: OpenCode
+    keys it by something other than the directory and repairs it itself."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = self.make_dir("proj")
+        self.old = str(self.directory.resolve())
+        self.target = self.base / "work" / "renamed"
+        self.new = str(self.target.resolve())
+        self.old_id = ocdash._sha1_directory(self.old)
+        self.new_id = ocdash._sha1_directory(self.new)
+        self.pid = self.app.add_project(str(self.directory))["id"]
+
+    def db(self):
+        return sqlite3.connect(self.target / ".opencode-local/data/opencode/"
+                               "opencode.db")
+
+    def test_rekeys_a_plain_project(self):
+        write_project_db(self.directory,
+                         [{"id": self.old_id, "worktree": self.old}],
+                         [{"id": "ses_1", "project_id": self.old_id,
+                           "directory": self.old, "title": "Greeting"}])
+        self.app.move_project(self.pid, str(self.target))
+        con = self.db()
+        self.assertEqual(con.execute("select id, worktree from project").fetchall(),
+                         [(self.new_id, self.new)])
+        self.assertEqual(
+            con.execute("select project_id, directory from session_v2").fetchone(),
+            (self.new_id, self.new))
+        con.close()
+
+    def test_moves_sessions_in_subdirectories(self):
+        write_project_db(self.directory,
+                         [{"id": self.old_id, "worktree": self.old}],
+                         [{"id": "ses_1", "project_id": self.old_id,
+                           "directory": self.old + "/sub"}])
+        self.app.move_project(self.pid, str(self.target))
+        con = self.db()
+        self.assertEqual(
+            con.execute("select directory from session_v2").fetchone()[0],
+            self.new + "/sub")
+        con.close()
+
+    def test_moves_the_per_id_shell_and_snapshot_dirs(self):
+        write_project_db(self.directory,
+                         [{"id": self.old_id, "worktree": self.old}])
+        data = self.directory / ".opencode-local/data/opencode"
+        (data / "shell" / self.old_id).mkdir(parents=True)
+        (data / "shell" / self.old_id / "marker").write_text("x")
+        snapshot = data / "snapshot" / self.old_id / ocdash._sha1_path(self.old)
+        snapshot.mkdir(parents=True)
+        (snapshot / "obj").write_text("y")
+        self.app.move_project(self.pid, str(self.target))
+        new_data = self.target / ".opencode-local/data/opencode"
+        self.assertTrue((new_data / "shell" / self.new_id / "marker").exists())
+        self.assertTrue((new_data / "snapshot" / self.new_id
+                         / ocdash._sha1_path(self.new) / "obj").exists())
+        self.assertFalse((new_data / "shell" / self.old_id).exists())
+
+    def test_leaves_a_git_identity_alone(self):
+        write_project_db(self.directory,
+                         [{"id": "a" * 40, "worktree": self.old, "vcs": "git"}],
+                         [{"id": "ses_1", "project_id": "a" * 40,
+                           "directory": self.old}])
+        self.app.move_project(self.pid, str(self.target))
+        con = self.db()
+        self.assertEqual(
+            con.execute("select id, worktree from project").fetchone(),
+            ("a" * 40, self.old))
+        self.assertEqual(
+            con.execute("select project_id from session_v2").fetchone()[0], "a" * 40)
+        con.close()
+
+    def test_does_not_clobber_an_existing_target_project(self):
+        write_project_db(self.directory,
+                         [{"id": self.old_id, "worktree": self.old},
+                          {"id": self.new_id, "worktree": self.new}])
+        self.app.move_project(self.pid, str(self.target))
+        con = self.db()
+        ids = {row[0] for row in con.execute("select id from project")}
+        self.assertEqual(ids, {self.old_id, self.new_id})
+        con.close()
+
+    def test_without_a_database_the_move_still_works(self):
+        info = self.app.move_project(self.pid, str(self.target))
+        self.assertEqual(info["path"], self.new)
+        self.assertTrue((self.target / ".opencode-local").is_dir())
 
 
 class TranscriptTests(CaseWithConfig):

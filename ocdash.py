@@ -44,6 +44,7 @@ import secrets
 import shlex
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -138,6 +139,116 @@ def editor_command(path):
 
 def project_id(path):
     return hashlib.sha256(path.encode()).hexdigest()[:12]
+
+
+# OpenCode keys a project by an id of its own. A git project keeps the same id
+# wherever its folder moves (its id comes from the origin remote, a cached
+# `.git/opencode`, or the root commit), so OpenCode repairs those by itself when
+# it finds the old directory gone. A plain directory has no such identity: its
+# id is sha1("directory:" + path), so moving it would orphan its project -- and
+# its sessions -- under the old path, which is the name OpenCode then shows.
+
+def _sha1_directory(path):
+    """OpenCode's project id for a project whose id is derived from a directory."""
+    return hashlib.sha1(("directory:" + str(path)).encode()).hexdigest()
+
+
+def _sha1_path(path):
+    """The key OpenCode uses for a project's snapshot store."""
+    return hashlib.sha1(str(path).encode()).hexdigest()
+
+
+def _table_columns(con, table):
+    return {row[1] for row in con.execute(f"pragma table_info('{table}')")}
+
+
+def _rekey_project(con, old_id, new_id, old_dir, new_dir):
+    """Move one project row from old_id/old_dir to new_id/new_dir, and every row
+    that refers to it. Foreign keys are checked off, so the rows may be updated
+    in any order."""
+    for table in ("session_v2", "permission", "worktree", "project_directory"):
+        columns = _table_columns(con, table)
+        if "project_id" in columns:
+            con.execute(f"update {table} set project_id = ? where project_id = ?",
+                        (new_id, old_id))
+        if "directory" in columns:
+            con.execute(
+                f"update {table} set directory = ? || substr(directory, ?) "
+                "where directory = ? or substr(directory, 1, ?) = ?",
+                (new_dir, len(old_dir) + 1, old_dir, len(old_dir) + 1, old_dir + "/"))
+    con.execute("update project set id = ?, worktree = ? where id = ?",
+                (new_id, new_dir, old_id))
+
+
+def _move_tree(src, dst):
+    """Rename a per-project directory, refusing to clobber an existing one."""
+    if not src.is_dir() or src.is_symlink() or dst.exists():
+        return False
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.rename(src, dst)
+        except OSError as exc:
+            if exc.errno != errno.EXDEV:
+                raise
+            shutil.move(str(src), str(dst))  # a different filesystem
+    except (OSError, shutil.Error):
+        return False
+    return True
+
+
+def repoint_moved_project(private, old_dir, new_dir):
+    """Follow a moved folder inside the project's own OpenCode database.
+
+    Re-keys the directory-derived projects under <private> from the old path to
+    the new one (id, worktree, sessions, permissions, worktrees and directory
+    rows), and moves their per-id ``shell``/``snapshot`` folders, so the moved
+    folder keeps its sessions and its name. Projects with a non-directory id (a
+    git identity) are left to OpenCode, and a destination id that already exists
+    is not touched.
+
+    Best-effort and schema-tolerant; returns a report, or None if there is
+    nothing to do. The caller keeps the move itself even if this raises."""
+    db = Path(private) / octranscript.DB_RELPATH
+    if db.is_symlink() or not db.is_file():
+        return None
+    old_dir, new_dir = str(old_dir), str(new_dir)
+    data = Path(private) / "data" / "opencode"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("pragma foreign_keys = off")
+        con.row_factory = sqlite3.Row
+        if "worktree" not in _table_columns(con, "project"):
+            return None
+        rows = con.execute(
+            "select id, worktree from project "
+            "where worktree = ? or substr(worktree, 1, ?) = ?",
+            (old_dir, len(old_dir) + 1, old_dir + "/")).fetchall()
+        moves = []
+        for row in rows:
+            if row["id"] != _sha1_directory(row["worktree"]):
+                continue  # a git identity: OpenCode repairs that itself
+            new_worktree = new_dir + row["worktree"][len(old_dir):]
+            moves.append((row["id"], _sha1_directory(new_worktree),
+                          row["worktree"], new_worktree))
+        if not moves:
+            return None
+        rekeyed, skipped = [], []
+        with con:  # one transaction: the whole database change, or none of it
+            for old_id, new_id, old_wt, new_wt in moves:
+                if con.execute("select 1 from project where id = ?",
+                               (new_id,)).fetchone():
+                    skipped.append(new_wt)
+                    continue
+                _rekey_project(con, old_id, new_id, old_wt, new_wt)
+                rekeyed.append((old_id, new_id, old_wt, new_wt))
+    finally:
+        con.close()
+    for old_id, new_id, old_wt, new_wt in rekeyed:
+        _move_tree(data / "shell" / old_id, data / "shell" / new_id)
+        _move_tree(data / "snapshot" / old_id / _sha1_path(old_wt),
+                   data / "snapshot" / new_id / _sha1_path(new_wt))
+    return {"rekeyed": rekeyed, "skipped": skipped}
 
 
 # ----------------------------------------------------- configuration, store
@@ -627,7 +738,9 @@ class App:
 
         The project's data lives inside its folder (``.opencode-local``), so its
         sessions, settings and saved port move with it; only the stored path and
-        the id derived from it change. The project must not be open: the same
+        the id derived from it change. Its OpenCode database is repointed too, so
+        a plain (non-git) project keeps its name and sessions (see
+        ``repoint_moved_project``). The project must not be open: the same
         lock that keeps one project to one instance also refuses the move, so a
         running server (this dashboard's own, a terminal session, or another
         launcher) is never yanked out from under itself. The dashboard disables
@@ -662,6 +775,14 @@ class App:
         moved_id = occommon.read_project_id(target / PRIVATE_NAME)
         if moved_id:
             occommon.update_metadata(occommon.host_dir(moved_id), path=str(target))
+        # OpenCode's own database travels with the folder too but still names the
+        # old path, which is the project name it shows; follow the move there as
+        # well (best-effort: see repoint_moved_project).
+        try:
+            repoint_moved_project(target / PRIVATE_NAME, source, target)
+        except Exception as exc:  # noqa: BLE001 - the folder move already stands
+            print(f"Warning: could not repoint the moved project's OpenCode data "
+                  f"({exc}); open it once and it may fix itself", file=sys.stderr)
         return self.manager.info(self.find(new_id))
 
     @staticmethod

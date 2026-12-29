@@ -128,6 +128,13 @@ terminal session in `octui.py`, or another launcher — with a tooltip saying wh
 stop it first. It accepts only destinations inside your `roots`. A move across
 filesystems copies the folder instead of renaming it.
 
+OpenCode records a project's folder as an absolute path, and for a plain folder
+its identity is derived from that path. Left alone, a move would therefore leave
+the project — and its sessions — named after the old location in OpenCode's own
+UI. **Move** follows the change into the project's OpenCode database, so a
+renamed folder keeps its name and its sessions. A git project needs nothing:
+OpenCode identifies it independently of the path and repairs itself.
+
 Doing it by hand also works: stop the project, **Remove** it from the dashboard
 without deleting its data, move the folder, then **Add project…** again. The
 stored path points at the old location until you re-add it, so the entry shows

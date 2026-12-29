@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `}`, and a parse error now points at the line **as written** (comment lines
   used to shift the reported number). The scaffolding templates show a quoted
   example for each list, so a bare hostname is not mistaken for a valid entry.
+- Moving a plain (non-git) project left its OpenCode project — and its sessions —
+  named after the old path, so the renamed folder still showed the old name in
+  OpenCode. The move now follows the change into the project's own OpenCode
+  database (its id, worktree, sessions, permissions and directory rows, plus the
+  per-id `shell`/`snapshot` folders). Git projects are unaffected: OpenCode keys
+  them independently of the path and repairs them itself.
 
 ## [0.7.0] - 2026-12-20
 

@@ -142,6 +142,15 @@ follow from the rest of the design:
   swaps the id and path, and any finished run is dropped from the run map. Nothing
   holds the folder open (that is what the lock guarantees), so a failed move
   leaves it where it was.
+- OpenCode gives each project an id of its own, separate from the dashboard's. A
+  git project's id comes from its origin remote (or a cached/root-commit id), so
+  it survives the move and OpenCode repairs the recorded path itself. A plain
+  directory's id is `sha1("directory:" + path)`, so a move would orphan the
+  project, and its sessions, under the old path — the name OpenCode shows.
+  `repoint_moved_project` re-keys those rows to the new path and moves their
+  per-id `shell`/`snapshot` folders, so a plain folder keeps its sessions and
+  name. This is the one place ocdash writes OpenCode's database; it is confined
+  to directory-derived projects and runs in a single transaction.
 
 A destination is validated like a new project (inside `roots`, not under a
 hidden folder) but must *not* already exist: unlike **Add**, only the target's
