@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-29
+
 ### Added
 
 - The dashboard notices when a project's OpenCode sessions are still filed under
@@ -216,7 +218,8 @@ Initial public release.
 - Example `fence.jsonc` and `opencode.jsonc` under `examples/`.
 - `docs/`: an introduction, a per-project configuration guide, and design notes.
 
-[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.7.1...HEAD
+[Unreleased]: https://github.com/ygramoel/ocdash/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.8.0
 [0.7.1]: https://github.com/ygramoel/ocdash/releases/tag/v0.7.1
 [0.7.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.7.0
 [0.6.0]: https://github.com/ygramoel/ocdash/releases/tag/v0.6.0
