@@ -197,6 +197,15 @@ def _move_tree(src, dst):
     return True
 
 
+def _prune_empty_dir(path):
+    """Remove a directory the move emptied, leaving anything that still holds data."""
+    try:
+        if path.is_dir() and not path.is_symlink() and not any(path.iterdir()):
+            path.rmdir()
+    except OSError:
+        pass
+
+
 def repoint_moved_project(private, old_dir, new_dir):
     """Follow a moved folder inside the project's own OpenCode database.
 
@@ -246,8 +255,10 @@ def repoint_moved_project(private, old_dir, new_dir):
         con.close()
     for old_id, new_id, old_wt, new_wt in rekeyed:
         _move_tree(data / "shell" / old_id, data / "shell" / new_id)
-        _move_tree(data / "snapshot" / old_id / _sha1_path(old_wt),
-                   data / "snapshot" / new_id / _sha1_path(new_wt))
+        moved = _move_tree(data / "snapshot" / old_id / _sha1_path(old_wt),
+                           data / "snapshot" / new_id / _sha1_path(new_wt))
+        if moved:
+            _prune_empty_dir(data / "snapshot" / old_id)
     return {"rekeyed": rekeyed, "skipped": skipped}
 
 

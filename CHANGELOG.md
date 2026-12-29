@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A project move no longer leaves the `snapshot/<old id>/` directory behind when
+  moving the project's snapshot store emptied it.
+
 ## [0.7.1] - 2026-12-29
 
 ### Fixed

@@ -547,6 +547,7 @@ class RepointTests(CaseWithConfig):
         self.assertTrue((new_data / "snapshot" / self.new_id
                          / ocdash._sha1_path(self.new) / "obj").exists())
         self.assertFalse((new_data / "shell" / self.old_id).exists())
+        self.assertFalse((new_data / "snapshot" / self.old_id).exists())
 
     def test_leaves_a_git_identity_alone(self):
         write_project_db(self.directory,
