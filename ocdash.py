@@ -162,10 +162,10 @@ def _table_columns(con, table):
     return {row[1] for row in con.execute(f"pragma table_info('{table}')")}
 
 
-def _rekey_project(con, old_id, new_id, old_dir, new_dir):
-    """Move one project row from old_id/old_dir to new_id/new_dir, and every row
-    that refers to it. Foreign keys are checked off, so the rows may be updated
-    in any order."""
+def _move_project_rows(con, old_id, new_id, old_dir, new_dir):
+    """Re-point every row that refers to a project, and fix its directories.
+    Foreign keys are checked off, so the rows may be updated in any order."""
+    boundary = len(old_dir) + 1
     for table in ("session_v2", "permission", "worktree", "project_directory"):
         columns = _table_columns(con, table)
         if "project_id" in columns:
@@ -175,9 +175,25 @@ def _rekey_project(con, old_id, new_id, old_dir, new_dir):
             con.execute(
                 f"update {table} set directory = ? || substr(directory, ?) "
                 "where directory = ? or substr(directory, 1, ?) = ?",
-                (new_dir, len(old_dir) + 1, old_dir, len(old_dir) + 1, old_dir + "/"))
+                (new_dir, boundary, old_dir, boundary, old_dir + "/"))
+
+
+def _rekey_project(con, old_id, new_id, old_dir, new_dir):
+    """Rename a project row to a new id and directory (the project was moved)."""
+    _move_project_rows(con, old_id, new_id, old_dir, new_dir)
     con.execute("update project set id = ?, worktree = ? where id = ?",
                 (new_id, new_dir, old_id))
+
+
+def _adopt_project(con, old_id, new_id, old_dir, new_dir):
+    """Fold a project row into another and retire the emptied row: OpenCode's
+    project list excludes archived projects, and the row stays recoverable."""
+    _move_project_rows(con, old_id, new_id, old_dir, new_dir)
+    if "time_archived" in _table_columns(con, "project"):
+        con.execute("update project set time_archived = ? where id = ? "
+                    "and time_archived is null", (int(time.time() * 1000), old_id))
+    else:  # an older schema without archiving: drop the now-empty row
+        con.execute("delete from project where id = ?", (old_id,))
 
 
 def _move_tree(src, dst):
@@ -206,15 +222,171 @@ def _prune_empty_dir(path):
         pass
 
 
+def _merge_tree(src, dst):
+    """Move the entries of src into dst (creating it), then drop src if empty.
+    Anything that already exists in dst is left in place."""
+    if not src.is_dir() or src.is_symlink():
+        return False
+    try:
+        dst.mkdir(parents=True, exist_ok=True)
+        for item in list(src.iterdir()):
+            target = dst / item.name
+            if target.exists():
+                continue
+            try:
+                os.rename(item, target)
+            except OSError as exc:
+                if exc.errno != errno.EXDEV:
+                    raise
+                shutil.move(str(item), str(target))
+    except (OSError, shutil.Error):
+        pass
+    _prune_empty_dir(src)
+    return True
+
+
+def _current_project_id(con, current_dir):
+    """The id OpenCode resolves for the project at `current_dir`: a git identity
+    if the path has one (OpenCode keys a git project by its remote, its cached
+    id or its first commit, so a `git init` gives it a new id), else the
+    directory identity. None when there is no row, or when several git
+    identities share the path -- then OpenCode's own precedence decides, and we
+    leave it alone."""
+    columns = _table_columns(con, "project")
+    if "id" not in columns or "worktree" not in columns:
+        return None
+    current_dir = str(current_dir)
+    ids = [row[0] for row in con.execute(
+        "select id from project where worktree = ?", (current_dir,))]
+    if not ids:
+        return None
+    directory_id = _sha1_directory(current_dir)
+    git_ids = [i for i in ids if i != directory_id]
+    if len(git_ids) == 1:
+        return git_ids[0]
+    if not git_ids:
+        return directory_id
+    return None
+
+
+def _other_locations(con, current_dir):
+    """Directory-derived project rows for the project at `current_dir` that name
+    a different path or id: an earlier name of this project, the original a copy
+    was made from, or the directory identity a `git init` superseded. Under
+    ocdash a database belongs to one project, so these rows are this project's
+    own. Returns [(id, worktree), ...], oldest rows first. Git identities for
+    *other* paths are left to OpenCode."""
+    current_id = _current_project_id(con, current_dir)
+    if current_id is None:
+        return []
+    columns = _table_columns(con, "project")
+    archived = ", time_archived" if "time_archived" in columns else ", null"
+    others = []
+    for row in con.execute("select id, worktree" + archived + " from project"):
+        wid, worktree, retired = row[0], row[1], row[2]
+        if retired is not None or wid == current_id:
+            continue
+        if wid != _sha1_directory(worktree):
+            continue  # a git identity: not a directory-derived row of this project
+        others.append((wid, worktree))
+    return others
+
+
+def _fold_other_locations(con, target_id, target_dir):
+    """Adopt and archive every other-location row into the project at target_dir.
+    Returns [(old id, old dir, new id, new dir, sessions), ...] for the caller to
+    move their shell/snapshot folders."""
+    folded = []
+    for old_id, old_dir in _other_locations(con, target_dir):
+        sessions = con.execute("select count(*) from session_v2 where project_id = ?",
+                               (old_id,)).fetchone()[0]
+        _adopt_project(con, old_id, target_id, old_dir, target_dir)
+        folded.append((old_id, old_dir, target_id, target_dir, sessions))
+    return folded
+
+
+def _open_ro(db):
+    """A read-only connection to a project's OpenCode database, or None."""
+    try:
+        return sqlite3.connect(f"{Path(db).as_uri()}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+
+
+def orphaned_sessions(private, current_dir):
+    """(count, [old paths]) of sessions OpenCode still files under an earlier
+    location of this project, or (0, []) when there are none (or the database
+    cannot be read)."""
+    db = Path(private) / octranscript.DB_RELPATH
+    if db.is_symlink() or not db.is_file():
+        return 0, []
+    con = _open_ro(db)
+    if con is None:
+        return 0, []
+    try:
+        total, olds = 0, []
+        for old_id, old_dir in _other_locations(con, current_dir):
+            count = con.execute("select count(*) from session_v2 where project_id = ?",
+                                (old_id,)).fetchone()[0]
+            if count:
+                total += count
+                olds.append(old_dir)
+        return total, olds
+    except sqlite3.Error:
+        return 0, []
+    finally:
+        con.close()
+
+
+def fold_orphaned_sessions(private, current_dir):
+    """Fold sessions left under an earlier location into the current project.
+
+    Adopts every other-location row (see _other_locations), archives it
+    and moves its per-id folders. Returns a report, or None when there is nothing
+    to do. The project must not be open when this runs."""
+    db = Path(private) / octranscript.DB_RELPATH
+    if db.is_symlink() or not db.is_file():
+        return None
+    current_dir = str(current_dir)
+    data = Path(private) / "data" / "opencode"
+    con = sqlite3.connect(db)
+    try:
+        con.execute("pragma foreign_keys = off")
+        con.row_factory = sqlite3.Row
+        current_id = _current_project_id(con, current_dir)
+        if current_id is None:
+            return None
+        with con:
+            folded = _fold_other_locations(con, current_id, current_dir)
+    finally:
+        con.close()
+    if not folded:
+        return None
+    for old_id, old_dir, new_id, new_dir, _ in folded:
+        _fold_dirs(data, new_id, new_dir, old_id, old_dir)
+    return {"sessions": sum(f[4] for f in folded),
+            "projects": [f[1] for f in folded],
+            "archived": [f[0] for f in folded]}
+
+
+def _fold_dirs(data, new_id, new_dir, old_id, old_dir):
+    """Move a retired project's per-id shell/snapshot folders onto the current one."""
+    _merge_tree(data / "shell" / old_id, data / "shell" / new_id)
+    moved = _move_tree(data / "snapshot" / old_id / _sha1_path(old_dir),
+                       data / "snapshot" / new_id / _sha1_path(new_dir))
+    if moved:
+        _prune_empty_dir(data / "snapshot" / old_id)
+
+
 def repoint_moved_project(private, old_dir, new_dir):
     """Follow a moved folder inside the project's own OpenCode database.
 
     Re-keys the directory-derived projects under <private> from the old path to
     the new one (id, worktree, sessions, permissions, worktrees and directory
-    rows), and moves their per-id ``shell``/``snapshot`` folders, so the moved
-    folder keeps its sessions and its name. Projects with a non-directory id (a
-    git identity) are left to OpenCode, and a destination id that already exists
-    is not touched.
+    rows), folds in any earlier location that no longer exists, and moves their
+    per-id ``shell``/``snapshot`` folders, so the moved folder keeps its sessions
+    and its name. Projects with a non-directory id (a git identity) are left to
+    OpenCode, and a destination id that already exists is not touched.
 
     Best-effort and schema-tolerant; returns a report, or None if there is
     nothing to do. The caller keeps the move itself even if this raises."""
@@ -242,7 +414,7 @@ def repoint_moved_project(private, old_dir, new_dir):
                           row["worktree"], new_worktree))
         if not moves:
             return None
-        rekeyed, skipped = [], []
+        rekeyed, skipped, folded = [], [], []
         with con:  # one transaction: the whole database change, or none of it
             for old_id, new_id, old_wt, new_wt in moves:
                 if con.execute("select 1 from project where id = ?",
@@ -251,15 +423,18 @@ def repoint_moved_project(private, old_dir, new_dir):
                     continue
                 _rekey_project(con, old_id, new_id, old_wt, new_wt)
                 rekeyed.append((old_id, new_id, old_wt, new_wt))
+            # An earlier move (an older ocdash, or a manual one) may have left
+            # sessions under a folder that is now gone; fold those in too.
+            for old_id, new_id, old_wt, new_wt in rekeyed:
+                if new_wt == new_dir:
+                    folded += _fold_other_locations(con, new_id, new_wt)
     finally:
         con.close()
     for old_id, new_id, old_wt, new_wt in rekeyed:
-        _move_tree(data / "shell" / old_id, data / "shell" / new_id)
-        moved = _move_tree(data / "snapshot" / old_id / _sha1_path(old_wt),
-                           data / "snapshot" / new_id / _sha1_path(new_wt))
-        if moved:
-            _prune_empty_dir(data / "snapshot" / old_id)
-    return {"rekeyed": rekeyed, "skipped": skipped}
+        _fold_dirs(data, new_id, new_wt, old_id, old_wt)
+    for old_id, old_wt, new_id, new_wt, _ in folded:
+        _fold_dirs(data, new_id, new_wt, old_id, old_wt)
+    return {"rekeyed": rekeyed, "skipped": skipped, "folded": folded}
 
 
 # ----------------------------------------------------- configuration, store
@@ -603,6 +778,8 @@ class App:
             info["opencode"] = occommon.opencode_status(path)
             info["share_domains"] = bool(
                 occommon.read_project_metadata(path).get("share_domains"))
+            count, olds = orphaned_sessions(path / PRIVATE_NAME, path)
+            info["orphans"] = {"count": count, "paths": olds}
             infos.append(info)
         return {
             "projects": infos,
@@ -683,8 +860,9 @@ class App:
             taken = {p["port"] for p in self.store.projects} | {self.port}
             private = occommon.ensure_private(path)
             # Keep the port an earlier ocweb.py run saved, so the browser
-            # origin (and the browser's list of used projects) stays the same.
-            port = occommon.stored_port(private)
+            # origin (and the browser's list of used projects) stays the same --
+            # unless this is a copy, which must not share the original's origin.
+            port = None if occommon.copied_from(path) else occommon.stored_port(private)
             if port is None or port in taken or not occommon.port_free(port):
                 port = new_port(taken)
             if occommon.stored_port(private) != port and not (private / PORT_FILE).is_symlink():
@@ -795,6 +973,27 @@ class App:
             print(f"Warning: could not repoint the moved project's OpenCode data "
                   f"({exc}); open it once and it may fix itself", file=sys.stderr)
         return self.manager.info(self.find(new_id))
+
+    def repair_project(self, pid):
+        """Fold a project's sessions that OpenCode still files under an earlier
+        location into its current one (see fold_orphaned_sessions). The project
+        must not be open, so its database is quiescent."""
+        project = self.find(pid)
+        path = Path(project["path"])
+        if not path.is_dir():
+            raise UserError("the project directory no longer exists")
+        holder = occommon.lock_status(path / PRIVATE_NAME)
+        if holder is not None:
+            who = occommon.LOCK_MODE_LABELS.get(holder.get("mode"),
+                                               "another OpenCode instance")
+            raise UserError(f"this project is open in {who}; stop it before repairing it")
+        try:
+            report = fold_orphaned_sessions(path / PRIVATE_NAME, path)
+        except Exception as exc:  # noqa: BLE001 - report a readable error, never crash
+            raise UserError(f"could not repair the project's OpenCode data: {exc}")
+        if report is None:
+            raise UserError("there is nothing to repair")
+        return report
 
     @staticmethod
     def _move_log(old_id, new_id):
@@ -1033,7 +1232,7 @@ HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
 
 PROJECT_ACTION = re.compile(
     r"/api/projects/([0-9a-f]{12})/"
-    r"(policy/resolved|policy/edit|policy|login|log|start|stop|remove|move|sessions|transcript)")
+    r"(policy/resolved|policy/edit|policy|login|log|start|stop|remove|move|repair|sessions|transcript)")
 
 TRANSCRIPT_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 TRANSCRIPT_LINK = re.compile(r"/transcript/([A-Za-z0-9_-]{16,64})")
@@ -1154,7 +1353,7 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             pid, action = match.groups()
             get_only = ("login", "log", "policy/resolved", "sessions")
-            post_only = ("start", "stop", "remove", "move", "transcript",
+            post_only = ("start", "stop", "remove", "move", "repair", "transcript",
                          "policy/edit")
             if (action in get_only and method != "GET") or \
                     (action in post_only and method != "POST"):
@@ -1186,6 +1385,8 @@ class Handler(BaseHTTPRequestHandler):
                 return app.remove_project(pid, bool(body.get("delete_data")))
             if action == "move":
                 return app.move_project(pid, body.get("path"))
+            if action == "repair":
+                return app.repair_project(pid)
         raise UserError("not found", 404)
 
 
@@ -1211,7 +1412,15 @@ li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding
 .path{color:var(--muted);font-size:.85rem;overflow-wrap:anywhere}
 .state{font-size:.85rem;margin-top:.15rem}
 .state.running{color:var(--ok)}.state.failed,.state.missing{color:var(--bad)}.state.starting,.state.stopped{color:var(--muted)}
-.actions{display:flex;gap:.4rem;flex-wrap:wrap}
+.actions{display:flex;gap:.4rem;flex-wrap:wrap;align-items:center}
+.more{position:relative}
+.more>summary{list-style:none;cursor:pointer;border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem;background:var(--card);color:var(--fg);user-select:none}
+.more>summary::-webkit-details-marker{display:none}
+.more[open]>summary{border-color:var(--accent)}
+.more .menu{position:absolute;right:0;top:calc(100% + .25rem);z-index:5;display:grid;gap:.15rem;min-width:9rem;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.25rem}
+.more .menu button{border:none;background:none;text-align:left;padding:.35rem .55rem;border-radius:6px}
+.more .menu button:hover:not(:disabled){background:var(--bg)}
+.orphan{color:var(--bad)}
 button,a.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem;cursor:pointer;text-decoration:none;display:inline-block}
 button:hover,a.btn:hover{border-color:var(--accent)}
 button:disabled{opacity:.5;cursor:default}
@@ -1289,6 +1498,16 @@ summary{cursor:pointer;color:var(--accent);font-weight:600}
   <div class="foot">
     <button id="mv-cancel">Cancel</button>
     <button id="mv-go" class="primary" disabled>Move here</button>
+  </div>
+</dialog>
+
+<dialog id="repair">
+  <div class="crumb" id="rp-title"></div>
+  <p id="rp-text"></p>
+  <p class="empty">Sessions filed under an older path are moved to this project. The older entries are hidden, not deleted, and their sessions are kept. Stop the project first.</p>
+  <div class="foot">
+    <button id="rp-cancel">Cancel</button>
+    <button id="rp-go" class="primary">Repair</button>
   </div>
 </dialog>
 
@@ -1374,6 +1593,15 @@ function el(tag, props, ...kids) {
   return node;
 }
 
+// A button inside the "More" overflow menu: run fn and close the menu.
+function moreItem(label, fn, extra) {
+  return el("button", { ...(extra || {}), onclick: (e) => {
+    const details = e.currentTarget.closest("details");
+    if (details) details.open = false;
+    fn();
+  } }, label);
+}
+
 function banner(message) {
   $("banner").hidden = !message;
   $("banner").textContent = message || "";
@@ -1424,25 +1652,34 @@ function render(state) {
     const lockNote = p.in_use ? " · in use by " + lockWhat : "";
     const warnNote = p.warning ? " · " + p.warning : "";
     const changedNote = p.changed ? " · config changed — Stop, then Open to apply" : "";
+    const orphan = p.orphans && p.orphans.count ? p.orphans : null;
     const label = (!p.exists ? "missing: directory not found"
       : p.state === "failed" ? "failed: " + (p.error || "unknown error")
       : p.state === "running" ? "running on port " + p.port
       : p.state) + polNote + ocNote + lockNote + warnNote + changedNote;
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
+    const stateDiv = el("div", { class: "state " + cls }, label);
+    if (orphan) {
+      const plural = orphan.count === 1 ? "" : "s";
+      stateDiv.append(el("span", {
+        class: "orphan",
+        title: "OpenCode still files " + orphan.count + " session" + plural
+          + " under an older path:\n  " + orphan.paths.join("\n  ")
+          + "\n\nUse More → Repair… to move them to this project. Stop the project first." },
+        " · " + orphan.count + " session" + plural + " from an old location"));
+    }
     list.append(el("li", {},
       el("div", { class: "info" },
         el("div", { class: "name" }, p.name),
         el("div", { class: "path" }, p.path),
-        el("div", { class: "state " + cls }, label)),
+        stateDiv),
       el("div", { class: "actions" },
         (p.in_use
           ? el("button", { class: "btn primary", disabled: true, title: "This project is already open in " + lockWhat }, "Open")
           : el("a", { class: "btn primary", href: "/open/" + p.id, target: "ocdash-" + p.id, title: "Open the project, reusing its tab if already open and starting its server if it is not running" }, "Open")),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
-        el("button", { disabled: p.state !== "running", onclick: () => showAccess(p) }, "Access"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),
-        el("button", { onclick: () => showLog(p) }, "Log"),
         el("button", { onclick: () => showTranscript(p) }, "Transcript"),
         el("button", { disabled: !p.exists || !!p.in_use || active,
           title: !p.exists ? "The project directory is missing"
@@ -1450,6 +1687,24 @@ function render(state) {
             : active ? "This project's server is running; stop it first"
             : "Move or rename this project's folder",
           onclick: () => askMove(p) }, "Move"),
+        el("details", { class: "more" },
+          el("summary", { title: "More actions: Access, Log, Repair" }, "⋯"),
+          el("div", { class: "menu" },
+            moreItem("Access", () => showAccess(p),
+                     { disabled: p.state !== "running",
+                       title: p.state !== "running"
+                         ? "Available while the project's server is running"
+                         : "Show this run's address and password, for curl and similar tools" }),
+            moreItem("Log", () => showLog(p)),
+            el("button", { disabled: !orphan || !p.exists || !!p.in_use || active,
+              title: !orphan ? "No sessions from an old location"
+                : !p.exists ? "The project directory is missing"
+                : p.in_use ? "This project is already open in " + lockWhat + "; stop it first"
+                : active ? "This project's server is running; stop it first"
+                : "Move " + orphan.count + " session"
+                  + (orphan.count === 1 ? "" : "s")
+                  + " filed under an older path into this project",
+              onclick: () => askRepair(p) }, "Repair…"))),
         el("button", { onclick: () => askRemove(p) }, "Remove"))));
   }
 }
@@ -1614,6 +1869,28 @@ $("mv-go").onclick = async () => {
     $("mover").close();
     refresh();
   } catch (e) { $("mv-err").textContent = e.message; }
+};
+
+let repairing = null;
+function askRepair(p) {
+  repairing = p;
+  const count = p.orphans ? p.orphans.count : 0;
+  $("rp-title").textContent = "Repair " + p.name;
+  $("rp-text").textContent = "Move " + count + " session"
+    + (count === 1 ? "" : "s") + " that OpenCode still files under an older path"
+    + (p.orphans && p.orphans.paths.length ? " (" + p.orphans.paths.join(", ") + ")" : "")
+    + " into this project?";
+  $("repair").showModal();
+}
+$("rp-cancel").onclick = () => $("repair").close();
+$("rp-go").onclick = () => {
+  const p = repairing;
+  $("repair").close();
+  act(async () => {
+    const r = await api("/api/projects/" + p.id + "/repair", {});
+    banner("Repaired " + p.name + ": moved " + (r.sessions || 0)
+      + " session" + ((r.sessions || 0) === 1 ? "" : "s") + " to this project.");
+  });
 };
 
 let polId = null;

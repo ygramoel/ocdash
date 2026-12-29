@@ -68,8 +68,9 @@ def main():
         parser.error(str(exc))
 
     # The port is saved per project: browser storage (including the list of
-    # used projects) belongs to the origin, which includes the port.
-    saved = occommon.stored_port(private)
+    # used projects) belongs to the origin, which includes the port. A copy must
+    # not inherit it, or the two projects would share one origin.
+    saved = None if occommon.copied_from(project) else occommon.stored_port(private)
     port = args.port if args.port is not None else (saved or occommon.free_port())
     if not 1 <= port <= 65535:
         parser.error("port must be in 1..65535")

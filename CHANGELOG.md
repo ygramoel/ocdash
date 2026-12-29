@@ -7,8 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The dashboard notices when a project's OpenCode sessions are still filed under
+  a different path — an earlier name (after a move made by hand or with an older
+  ocdash) or the original of a copy. The project's status shows how many sessions
+  are affected, with a tooltip, and **Repair** (in the new **⋯** overflow menu)
+  moves them to the current path. A **Move** now folds such locations in
+  automatically. The old entries are archived, not deleted, so nothing is lost.
+- Access, Log and Repair now live in a per-project **⋯** overflow menu, so the
+  button row stays short.
+
 ### Fixed
 
+- A copy of a project is now added on its own port instead of the copied one, so
+  it no longer shares the original's browser origin (which could make the copy's
+  tab show the original project).
 - A project move no longer leaves the `snapshot/<old id>/` directory behind when
   moving the project's snapshot store emptied it.
 

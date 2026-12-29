@@ -149,8 +149,18 @@ follow from the rest of the design:
   project, and its sessions, under the old path — the name OpenCode shows.
   `repoint_moved_project` re-keys those rows to the new path and moves their
   per-id `shell`/`snapshot` folders, so a plain folder keeps its sessions and
-  name. This is the one place ocdash writes OpenCode's database; it is confined
-  to directory-derived projects and runs in a single transaction.
+  name. A move also folds in any *other* location the database names (an earlier
+  name from a move made by hand or with an older ocdash, or the source a copy was
+  made from), adopting its sessions and archiving the emptied row; the same fold
+  is offered as an explicit **Repair** action (`fold_orphaned_sessions`), and the
+  dashboard's status reports the count so the user knows it is there. A `git init`
+  gives the same path a new (git) id, so the directory row it supersedes becomes
+  an "other location" too: the status reports it, and Repair attaches its
+  sessions to the git project. The git identity itself is never re-keyed — when
+  it supersedes a directory id it becomes the target, and otherwise it is left to
+  OpenCode. This is the one place ocdash writes OpenCode's database; it is
+  confined to directory-derived
+  projects (a git identity is left to OpenCode) and runs in a single transaction.
 
 A destination is validated like a new project (inside `roots`, not under a
 hidden folder) but must *not* already exist: unlike **Add**, only the target's
@@ -285,7 +295,9 @@ The browser keeps which projects it has "used" and the last one, keyed by the
 server, in persistent storage scoped to the page origin (scheme + host + port).
 That is why a stable per-project port matters: it keeps each project's browser
 origin (and its remembered state) across restarts. A fresh browser profile
-starts empty.
+starts empty. For the same reason a **copy** is given a port of its own rather
+than the copied one (`copied_from`): the original and the copy must not share an
+origin.
 
 ### API endpoints observed
 

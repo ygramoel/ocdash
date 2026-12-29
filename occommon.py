@@ -547,6 +547,26 @@ def _copy_host_settings(source, target):
         write_private_file(target / HOST_POLICY_FILE, policy.read_text())
 
 
+def _is_copy(recorded, current):
+    """True when the recorded path is a different folder that still exists: this
+    project is a copy of it, not a move to a new location."""
+    return isinstance(recorded, str) and recorded != current and Path(recorded).is_dir()
+
+
+def copied_from(project):
+    """The folder this project was copied from, or None.
+
+    A copy keeps the source's id and settings, so its recorded path differs and
+    still exists (see ``sync_identity``). It is used to give a copy its own port:
+    two different projects must not share one browser origin."""
+    private = Path(project) / PRIVATE_NAME
+    project_id = read_project_id(private)
+    metadata = read_metadata(host_dir(project_id)) if project_id else None
+    current = str(Path(project).resolve())
+    recorded = (metadata or {}).get("path")
+    return recorded if _is_copy(recorded, current) else None
+
+
 def sync_identity(project):
     """Resolve a project's id and host directory, handling a copy or a move.
 
@@ -574,7 +594,7 @@ def sync_identity(project):
     recorded = metadata["path"]
     if recorded == current:
         return project_id, host
-    if Path(recorded).is_dir():
+    if _is_copy(recorded, current):
         new_id = new_project_id()
         new_host = host_dir(new_id)
         _copy_host_settings(host, new_host)

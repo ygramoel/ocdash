@@ -135,6 +135,14 @@ UI. **Move** follows the change into the project's OpenCode database, so a
 renamed folder keeps its name and its sessions. A git project needs nothing:
 OpenCode identifies it independently of the path and repairs itself.
 
+A move made **by hand, or with an older ocdash**, and a **copy** of a project,
+can still leave sessions filed under a different path (OpenCode then shows the
+other path's name). The dashboard notices: the project's status shows how many
+sessions are filed elsewhere, and **Repair** (under the **⋯** menu) moves them to
+the current path. A **Move** now folds such locations in automatically. The old
+entries are archived, not deleted, so their sessions are kept. A copy is also
+given its own port, so it does not share the original's browser origin.
+
 Doing it by hand also works: stop the project, **Remove** it from the dashboard
 without deleting its data, move the folder, then **Add project…** again. The
 stored path points at the old location until you re-add it, so the entry shows

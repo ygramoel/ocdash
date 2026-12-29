@@ -36,7 +36,8 @@ def write_project_db(project, projects, sessions=()):
     con.executescript(
         """
         create table project (
-            id text primary key, worktree text not null, vcs text, name text);
+            id text primary key, worktree text not null, vcs text, name text,
+            time_archived integer);
         create table session_v2 (
             id text primary key, project_id text not null, directory text,
             path text, title text);
@@ -46,7 +47,7 @@ def write_project_db(project, projects, sessions=()):
             project_id text not null, directory text not null);
         """)
     for project_row in projects:
-        con.execute("insert into project values (?,?,?,?)",
+        con.execute("insert into project (id, worktree, vcs, name) values (?,?,?,?)",
                     (project_row["id"], project_row["worktree"],
                      project_row.get("vcs"), project_row.get("name")))
     for session in sessions:
@@ -215,6 +216,22 @@ class AppTests(CaseWithConfig):
         self.app.add_project(str(directory))
         with self.assertRaises(ocdash.UserError):
             self.app.add_project(str(directory))
+
+    def test_add_gives_a_copy_its_own_port(self):
+        # A copy inherits the port file; it must not also inherit the browser
+        # origin, so a copy is added on a fresh port even though nothing else is
+        # using the saved one.
+        with mock.patch.dict(os.environ,
+                             {"XDG_CONFIG_HOME": str(self.base / "host")}):
+            source = self.base / "source"           # not under the roots, not added
+            source.mkdir()
+            occommon.ensure_private(source)
+            occommon.sync_identity(source)           # an id and host metadata
+            port = support.free_port()
+            (source / ".opencode-local/port").write_text(f"{port}\n")
+            copy = self.base / "work" / "copy"       # under the dashboard root
+            shutil.copytree(source, copy)
+            self.assertNotEqual(self.app.add_project(str(copy))["port"], port)
 
     def test_find_unknown_project(self):
         with self.assertRaises(ocdash.UserError):
@@ -578,6 +595,137 @@ class RepointTests(CaseWithConfig):
         self.assertEqual(info["path"], self.new)
         self.assertTrue((self.target / ".opencode-local").is_dir())
 
+    def test_folds_an_earlier_location_on_move(self):
+        gone = str(self.base / "work" / "gone")  # a folder that no longer exists
+        write_project_db(self.directory,
+                         [{"id": self.old_id, "worktree": self.old},
+                          {"id": ocdash._sha1_directory(gone), "worktree": gone}],
+                         [{"id": "ses_old", "project_id": ocdash._sha1_directory(gone),
+                           "directory": gone, "title": "old"}])
+        self.app.move_project(self.pid, str(self.target))
+        con = self.db()
+        self.assertEqual(
+            {row[0] for row in con.execute(
+                "select id from project where time_archived is null")},
+            {self.new_id})
+        self.assertEqual(
+            con.execute("select project_id, directory from session_v2 "
+                        "where id='ses_old'").fetchone(), (self.new_id, self.new))
+        self.assertIsNotNone(con.execute(
+            "select time_archived from project where id=?",
+            (ocdash._sha1_directory(gone),)).fetchone()[0])
+        con.close()
+
+
+class OrphanRepairTests(CaseWithConfig):
+    """Sessions that OpenCode still files under an earlier location of a plain
+    project: the dashboard reports them, and Repair folds them in."""
+
+    def setUp(self):
+        super().setUp()
+        self.directory = self.make_dir("proj")
+        self.path = str(self.directory.resolve())
+        self.id = ocdash._sha1_directory(self.path)
+        self.gone = str(self.base / "work" / "gone")
+        self.gone_id = ocdash._sha1_directory(self.gone)
+        self.pid = self.app.add_project(str(self.directory))["id"]
+
+    def write_db(self):
+        return write_project_db(
+            self.directory,
+            [{"id": self.id, "worktree": self.path},
+             {"id": self.gone_id, "worktree": self.gone}],
+            [{"id": "ses_old", "project_id": self.gone_id, "directory": self.gone,
+              "title": "old"}])
+
+    def orphans(self):
+        info = next(p for p in self.app.state()["projects"] if p["id"] == self.pid)
+        return info["orphans"]
+
+    def test_state_reports_orphans(self):
+        self.write_db()
+        self.assertEqual(self.orphans(), {"count": 1, "paths": [self.gone]})
+
+    def test_no_orphans_when_all_sessions_are_current(self):
+        write_project_db(self.directory, [{"id": self.id, "worktree": self.path}],
+                         [{"id": "ses_1", "project_id": self.id, "directory": self.path}])
+        self.assertEqual(self.orphans()["count"], 0)
+
+    def test_a_copy_still_counts_as_an_earlier_location(self):
+        # The source folder still exists (this is a copy): the database still
+        # belongs to one project, so the copied rows are this project's own.
+        (self.base / "work" / "gone").mkdir()
+        self.write_db()
+        self.assertEqual(self.orphans(), {"count": 1, "paths": [self.gone]})
+
+    def test_a_git_identity_is_never_an_orphan(self):
+        write_project_db(self.directory,
+                         [{"id": self.id, "worktree": self.path},
+                          {"id": "a" * 40, "worktree": self.gone, "vcs": "git"}],
+                         [{"id": "ses_1", "project_id": "a" * 40,
+                           "directory": self.gone}])
+        self.assertEqual(self.orphans()["count"], 0)
+
+    def test_git_identity_supersedes_the_directory_identity(self):
+        # `git init` gives the same path a new (git) id while the sessions stay
+        # under the directory id: they are reported, and Repair folds them in.
+        write_project_db(self.directory,
+                         [{"id": self.id, "worktree": self.path},
+                          {"id": "a" * 40, "worktree": self.path, "vcs": "git"}],
+                         [{"id": "ses_1", "project_id": self.id,
+                           "directory": self.path, "title": "before git"}])
+        self.assertEqual(self.orphans(), {"count": 1, "paths": [self.path]})
+        self.assertEqual(self.app.repair_project(self.pid)["sessions"], 1)
+        con = sqlite3.connect(self.directory / ".opencode-local/data/opencode/"
+                              "opencode.db")
+        self.assertEqual(
+            con.execute("select project_id from session_v2").fetchone()[0], "a" * 40)
+        self.assertIsNotNone(con.execute(
+            "select time_archived from project where id=?",
+            (self.id,)).fetchone()[0])
+        con.close()
+        self.assertEqual(self.orphans()["count"], 0)
+
+    def test_several_git_identities_are_left_alone(self):
+        # More than one git id at the path: OpenCode's precedence decides, so we
+        # do not guess.
+        write_project_db(self.directory,
+                         [{"id": self.id, "worktree": self.path},
+                          {"id": "a" * 40, "worktree": self.path, "vcs": "git"},
+                          {"id": "b" * 40, "worktree": self.path, "vcs": "git"}],
+                         [{"id": "ses_1", "project_id": self.id,
+                           "directory": self.path}])
+        self.assertEqual(self.orphans()["count"], 0)
+
+    def test_repair_folds_sessions_in_and_archives(self):
+        self.write_db()
+        report = self.app.repair_project(self.pid)
+        self.assertEqual(report["sessions"], 1)
+        con = sqlite3.connect(self.directory / ".opencode-local/data/opencode/"
+                              "opencode.db")
+        self.assertEqual(
+            con.execute("select project_id, directory from session_v2").fetchone(),
+            (self.id, self.path))
+        self.assertIsNotNone(con.execute(
+            "select time_archived from project where id=?",
+            (self.gone_id,)).fetchone()[0])
+        con.close()
+        self.assertEqual(self.orphans()["count"], 0)
+
+    def test_repair_refuses_while_the_project_is_open(self):
+        self.write_db()
+        lock = occommon.acquire_lock(self.directory / ".opencode-local", "tui")
+        try:
+            with self.assertRaises(ocdash.UserError):
+                self.app.repair_project(self.pid)
+        finally:
+            lock.release()
+
+    def test_repair_with_nothing_to_do_raises(self):
+        write_project_db(self.directory, [{"id": self.id, "worktree": self.path}])
+        with self.assertRaises(ocdash.UserError):
+            self.app.repair_project(self.pid)
+
 
 class TranscriptTests(CaseWithConfig):
     def setUp(self):
@@ -772,6 +920,23 @@ class HttpTests(CaseWithConfig):
         status = self.raw("GET", f"/api/projects/{pid}/move",
                           {"Authorization": "Bearer secret"})[0]
         self.assertEqual(status, 404)
+
+    def test_repair_is_post_only(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        status = self.raw("GET", f"/api/projects/{pid}/repair",
+                          {"Authorization": "Bearer secret"})[0]
+        self.assertEqual(status, 404)
+
+    def test_repair_without_orphans_is_a_400(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        status, body, _ = self.raw(
+            "POST", f"/api/projects/{pid}/repair",
+            {"Authorization": "Bearer secret", "Content-Type": "application/json",
+             "Content-Length": "2"}, b"{}")
+        self.assertEqual(status, 400)
+        self.assertIn("nothing to repair", json.loads(body)["error"])
 
     def test_transcript_tools_toggle_through_http(self):
         pid, sid = self._project_with_db()

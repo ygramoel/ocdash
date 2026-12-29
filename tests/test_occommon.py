@@ -164,6 +164,19 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(moved_host, host)
         self.assertEqual(occommon.read_metadata(host)["path"], str(target.resolve()))
 
+    def test_copied_from_reports_the_source_folder(self):
+        occommon.sync_identity(self.project)
+        self.assertIsNone(occommon.copied_from(self.project))  # same path: not a copy
+        copy = self.base / "copy"
+        shutil.copytree(self.project, copy)
+        self.assertEqual(occommon.copied_from(copy), str(self.project.resolve()))
+
+    def test_copied_from_is_none_after_a_move(self):
+        occommon.sync_identity(self.project)
+        target = self.base / "moved"
+        shutil.move(str(self.project), str(target))
+        self.assertIsNone(occommon.copied_from(target))
+
     def test_set_policy_text_validates_and_writes(self):
         self.assertIsNone(occommon.policy_path(self.project))  # no id yet
         occommon.set_policy_text(
