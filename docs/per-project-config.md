@@ -145,9 +145,9 @@ Verified on OpenCode 2.3.0:
   the global one.
 
 **This is behaviour, not a documented guarantee**: treat it as something to
-re-verify after an OpenCode upgrade. The dashboard's **Verify** button shows the
-resolved Fence config *and* the project's `opencode.json` for exactly that
-reason.
+re-verify after an OpenCode upgrade. The Config dialog's **Show resolved rules**
+button shows the resolved Fence config *and* the project's `opencode.json` for
+exactly that reason.
 
 ### Applying a change
 

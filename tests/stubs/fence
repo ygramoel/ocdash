@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Test double for fence.
 
-``ocdash.py``'s Verify action runs ``fence config show`` in the project
-directory and parses the JSON on stdout; this stub answers that so the code
-path can be tested without the real Fence. Every other invocation is recorded
-and exits 0.
+``ocdash.py``'s Show resolved rules action runs ``fence config show`` in the
+project directory and parses the JSON on stdout; this stub answers that so the
+code path can be tested without the real Fence. Every other invocation is
+recorded and exits 0.
 
 Environment:
     OCDASH_TEST_STUB_LOG   file to append one JSON record per invocation

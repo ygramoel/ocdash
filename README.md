@@ -277,9 +277,9 @@ an OpenAI-compatible provider whose API key comes from an environment variable.
 
 A single project can add extra folders (for example, a data folder shared with a
 few projects) or extra web domains without touching the shared config. From the
-dashboard, use the **Config** button (and **Verify** to see the resolved policy);
-from the command line, use `ocweb.py --allow-read`, `--allow-write` and
-`--allow-domain`. These are written to the project's **host-side** policy
+dashboard, use the **Config** button (its **Show resolved rules** button prints
+the resolved policy); from the command line, use `ocweb.py --allow-read`,
+`--allow-write` and `--allow-domain`. These are written to the project's **host-side** policy
 (`~/.config/ocdash/projects/<id>/policy.jsonc`) and mirrored into a derived
 `<project>/opencode.json` for OpenCode's own permission layer. The generated
 Fence policy is passed with `--settings`, and every policy-feeding project file

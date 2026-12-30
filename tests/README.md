@@ -77,7 +77,7 @@ fake `bwrap`, `fence`, `opencode` and `socat` and never build a real sandbox:
   reaches "Server ready". This is what lets the whole `ocweb.py` path run
   without a real sandbox.
 * `fence` answers `fence config show` with a small resolved config, so
-  `ocdash.py`'s Verify action can be tested.
+  `ocdash.py`'s Show resolved rules action can be tested.
 * `opencode` is the minimal HTTP server, reused by the host-only smoke tests.
 * `socat` exists only to satisfy the launchers' preflight check; Fence is what
   actually runs socat, and `fence` is stubbed here.

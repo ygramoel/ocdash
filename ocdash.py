@@ -1212,7 +1212,8 @@ class App:
 
     @staticmethod
     def _opencode_document(project):
-        """The project's OpenCode policy file, for the Verify view. Reads the
+        """The project's OpenCode policy file, for the Show resolved rules view.
+        Reads the
         file directly: it is plain JSON, and a missing or hand-edited file is
         reported rather than treated as an error."""
         path = Path(project["path"]) / occommon.OPENCODE_FILE
