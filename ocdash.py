@@ -1374,9 +1374,49 @@ SECURITY_HEADERS = {
 HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 
+
+# The project routes, in one place: each name maps to its required HTTP method
+# (None = either) and its handler. The URL pattern below is built from these
+# names, so a route cannot be added to the regex and forgotten in the dispatch,
+# or added to the dispatch and left unroutable (the bug this replaces).
+def _route_policy(app, pid, method, body):
+    return app.policy(pid) if method == "GET" else app.set_policy(pid, body)
+
+
+def _route_start(app, pid, method, body):
+    project = app.find(pid)
+    app.manager.start(project)
+    return app.manager.info(project)
+
+
+def _route_stop(app, pid, method, body):
+    project = app.find(pid)
+    app.manager.stop(project)
+    return app.manager.info(project)
+
+
+PROJECT_ROUTES = {
+    "policy/resolved": ("GET", lambda app, pid, method, body: app.resolved_policy(pid)),
+    "policy/edit": ("POST", lambda app, pid, method, body: app.edit_policy(pid, body.get("target"))),
+    "policy": (None, _route_policy),
+    "login": ("GET", lambda app, pid, method, body: app.manager.access(app.find(pid))),
+    "log": ("GET", lambda app, pid, method, body: app.log_tail(pid)),
+    "sessions": ("GET", lambda app, pid, method, body: app.transcript_sessions(pid)),
+    "transcript": ("POST", lambda app, pid, method, body: app.transcript_handoff(
+        pid, body.get("session"), body.get("format"), body.get("tools"))),
+    "check": ("POST", lambda app, pid, method, body: app.open_check(pid)),
+    "start": ("POST", _route_start),
+    "stop": ("POST", _route_stop),
+    "remove": ("POST", lambda app, pid, method, body: app.remove_project(
+        pid, bool(body.get("delete_data")))),
+    "move": ("POST", lambda app, pid, method, body: app.move_project(pid, body.get("path"))),
+    "repair": ("POST", lambda app, pid, method, body: app.repair_project(pid)),
+}
+
 PROJECT_ACTION = re.compile(
-    r"/api/projects/([0-9a-f]{12})/"
-    r"(policy/resolved|policy/edit|policy|login|log|start|stop|remove|move|repair|sessions|transcript|check)")
+    r"/api/projects/([0-9a-f]{12})/("
+    + "|".join(re.escape(name)
+               for name in sorted(PROJECT_ROUTES, key=len, reverse=True)) + r")")
 
 TRANSCRIPT_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 TRANSCRIPT_LINK = re.compile(r"/transcript/([A-Za-z0-9_-]{16,64})")
@@ -1496,43 +1536,10 @@ class Handler(BaseHTTPRequestHandler):
         match = PROJECT_ACTION.fullmatch(path)
         if match:
             pid, action = match.groups()
-            get_only = ("login", "log", "policy/resolved", "sessions")
-            post_only = ("start", "stop", "remove", "move", "repair", "transcript",
-                         "policy/edit", "check")
-            if (action in get_only and method != "GET") or \
-                    (action in post_only and method != "POST"):
+            required, handler = PROJECT_ROUTES[action]
+            if required is not None and method != required:
                 raise UserError("not found", 404)
-            if action == "policy":
-                return app.policy(pid) if method == "GET" else app.set_policy(pid, body)
-            if action == "policy/resolved":
-                return app.resolved_policy(pid)
-            if action == "policy/edit":
-                return app.edit_policy(pid, body.get("target"))
-            project = app.find(pid)
-            if action == "login":
-                return app.manager.access(project)
-            if action == "log":
-                return app.log_tail(pid)
-            if action == "sessions":
-                return app.transcript_sessions(pid)
-            if action == "transcript":
-                return app.transcript_handoff(pid, body.get("session"),
-                                              body.get("format"),
-                                              body.get("tools"))
-            if action == "check":
-                return app.open_check(pid)
-            if action == "start":
-                app.manager.start(project)
-                return app.manager.info(project)
-            if action == "stop":
-                app.manager.stop(project)
-                return app.manager.info(project)
-            if action == "remove":
-                return app.remove_project(pid, bool(body.get("delete_data")))
-            if action == "move":
-                return app.move_project(pid, body.get("path"))
-            if action == "repair":
-                return app.repair_project(pid)
+            return handler(app, pid, method, body)
         raise UserError("not found", 404)
 
 

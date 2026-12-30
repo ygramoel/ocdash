@@ -82,6 +82,13 @@ class HelperTests(unittest.TestCase):
         with self.assertRaises(ocdash.UserError):
             ocdash.new_port(taken)
 
+    def test_every_project_route_is_matched_by_the_url_pattern(self):
+        # The pattern is built from PROJECT_ROUTES; a route that is not matched
+        # here would be unroutable (the class of bug that broke Open once).
+        for name in ocdash.PROJECT_ROUTES:
+            path = f"/api/projects/{'a' * 12}/{name}"
+            self.assertIsNotNone(ocdash.PROJECT_ACTION.fullmatch(path), path)
+
 
 class EditorCommandTests(unittest.TestCase):
     def test_prefers_visual_then_editor(self):
@@ -893,6 +900,13 @@ class HttpTests(CaseWithConfig):
                  "Content-Length": "2"}, b"{}")
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(body)["ok"])
+
+    def test_wrong_method_on_a_project_route_is_404(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        self.assertEqual(self.raw(
+            "GET", f"/api/projects/{pid}/check",
+            {"Authorization": "Bearer secret"})[0], 404)
 
     def test_wrong_host_is_403(self):
         self.assertEqual(
