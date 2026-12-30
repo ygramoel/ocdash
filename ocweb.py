@@ -135,9 +135,10 @@ def main():
     except OcError as exc:
         lock.release()
         parser.error(str(exc))
-    warning = occommon.project_write_warning(resolved, project)
-    if warning:
-        print(f"Warning: {warning}", file=sys.stderr, flush=True)
+    problems = occommon.readiness_problems(project, resolved)
+    if problems:
+        lock.release()
+        parser.error("; ".join(problems))
     cmd = occommon.server_command(port, settings, lock.sandbox_fd(),
                                   expose=[snapshot])
     base_url = f"http://127.0.0.1:{port}"

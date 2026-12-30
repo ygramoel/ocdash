@@ -38,14 +38,29 @@ The status line (`render()` in the JS) appends, when relevant:
   (sharing is on);
 - `· config changed — Stop, then Open to apply` while a server runs with an
   older policy (see "Applied vs stale" below);
-- `· <warning>` when the Fence base policy does not let the agent write the
-  project (`occommon.project_write_warning`, shown via `p.warning`);
+- `· <warning>` when a running server reports a non-blocking note (`p.warning`);
+- an `open-note` line when **Open** was refused (see "Opening a project" below);
 - `· in use by <who>` when the project is open elsewhere.
 
 **Open idea.** `Access` and `Log` are debug-oriented but carry the same visual
 weight as the rest. A muted "ghost" style was tried and **reverted** before
 0.7.0 (the maintainer preferred the plain buttons). A per-row overflow **⋯**
 menu is the suggested alternative.
+
+### Opening a project
+
+**Open** is not a plain link. Clicking it first asks the dashboard whether the
+project can start (`POST /api/projects/<id>/check` → `App.open_check`), and only
+then opens the project's tab (`window.open(href, "ocdash-<id>")`, so an existing
+tab is reused). If the check fails — a sandbox binary is missing, the Fence
+policy does not resolve, or it does not let the agent write the project — the
+reason is shown in the project's row (`openNotes` in the JS) instead of opening a
+tab that would show an opaque OpenCode error after up to 30 s. A project that is
+already running opens directly, with no check.
+
+The `OPEN_HTML` page, shown while a server starts, reveals the server's log tail
+after ~2.5 s and again on failure (via `/api/projects/<id>/log`), so a slow or
+failed start is not silent.
 
 ## The Config dialog
 

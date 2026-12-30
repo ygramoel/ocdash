@@ -288,6 +288,27 @@ class AppTests(CaseWithConfig):
         self.assertEqual(result["network"]["allowedDomains"], ["example.com"])
         self.assertEqual(result["commands"]["deny"], ["git push"])
 
+    def test_open_check_is_ready_with_a_writable_policy(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        env = support.stub_path_env()
+        env["XDG_CONFIG_HOME"] = str(self.config_dir)
+        with mock.patch.dict(os.environ, env, clear=True):
+            result = self.app.open_check(pid)
+        self.assertTrue(result["ok"], result["problems"])
+
+    def test_open_check_refuses_without_write_access(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        env = support.stub_path_env()
+        env["XDG_CONFIG_HOME"] = str(self.config_dir)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(occommon, "resolved_policy",
+                                  return_value={"filesystem": {"allowWrite": ["/elsewhere"]}}):
+            result = self.app.open_check(pid)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any("write" in p.lower() for p in result["problems"]))
+
     def test_share_toggle_round_trip(self):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]
@@ -968,8 +989,12 @@ class PreflightTests(unittest.TestCase):
         self.config_home = Path(self.tmp.name)
         self.env = {"XDG_CONFIG_HOME": str(self.config_home),
                     "PATH": os.environ.get("PATH", "")}
+        self._patch = mock.patch.object(ocdash, "CONFIG_DIR",
+                                        self.config_home / "ocweb")
+        self._patch.start()
 
     def tearDown(self):
+        self._patch.stop()
         self.tmp.cleanup()
 
     def test_finds_fence_and_opencode_configs_preferring_jsonc(self):
@@ -984,30 +1009,29 @@ class PreflightTests(unittest.TestCase):
             self.assertEqual(ocdash.fence_config_path(), fence_jsonc)
             self.assertEqual(ocdash.opencode_config_path(), opencode)
 
-    def test_referenced_env_vars_reads_provider_env_arrays(self):
-        path = self.config_home / "opencode.jsonc"
-        path.write_text('// comment\n{"providers": {"p": {'
-                        '"env": ["A_KEY", "B_KEY"]}}}\n')
-        self.assertEqual(ocdash.referenced_env_vars(path), ["A_KEY", "B_KEY"])
-
-    def test_missing_configs_are_warnings_not_errors(self):
+    def test_start_up_does_not_nag_about_missing_configs(self):
+        # A missing config does not block the dashboard, so it is not repeated
+        # on every start; it belongs in --check.
         with mock.patch.dict(os.environ, self.env, clear=True):
             errors, warnings = ocdash.preflight()
-        # The stub-free PATH still has the sandbox tools in this test image only
-        # by accident; assert on the config checks, which are PATH-independent.
+        self.assertEqual(warnings, [])
+        self.assertEqual(errors, [])  # PATH is intact, so no binary errors
+
+    def test_check_hints_name_the_missing_configs(self):
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            _, warnings = ocdash.preflight(include_hints=True)
         text = "\n".join(warnings)
         self.assertIn("no Fence config", text)
         self.assertIn("no OpenCode config", text)
 
-    def test_unset_provider_key_is_reported(self):
-        (self.config_home / "fence").mkdir()
-        (self.config_home / "fence" / "fence.json").write_text("{}")
-        opencode = self.config_home / "opencode" / "opencode.jsonc"
-        opencode.parent.mkdir()
-        opencode.write_text('{"providers": {"p": {"env": ["OCDASH_TEST_KEY"]}}}')
+    def test_check_hints_report_a_missing_root(self):
+        (self.config_home / "ocweb").mkdir()
+        (self.config_home / "ocweb" / "config.json").write_text(
+            json.dumps({"port": 8750, "roots": [str(self.config_home / "gone")]}))
         with mock.patch.dict(os.environ, self.env, clear=True):
-            _, warnings = ocdash.preflight()
-        self.assertTrue(any("OCDASH_TEST_KEY" in line for line in warnings))
+            _, warnings = ocdash.preflight(include_hints=True)
+        self.assertTrue(any("does not exist" in line for line in warnings),
+                        warnings)
 
 
 if __name__ == "__main__":

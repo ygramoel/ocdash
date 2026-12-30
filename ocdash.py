@@ -94,14 +94,12 @@ LOG_DIR = STATE_DIR / "logs"
 #
 # A start-up check that names what a new user still has to do, so that cloning
 # the repository and running ocdash.py is close to enough. Advisory only: it
-# reports and never writes configuration. A missing sandbox binary stops the
-# dashboard (no project could start); a missing config file is only a warning,
-# because the dashboard still runs and the user can fix it while it does.
+# reports and never writes configuration. Only what blocks every project (a
+# missing sandbox binary) is fatal; the rest is guidance for `--check`, so it is
+# not repeated on every start (a warning that repeats stops being read).
 # See docs/design-notes.md, "Getting started".
 
-REQUIRED_BINARIES = ("bwrap", "fence", "opencode", "socat")
-_ENV_ARRAY_RE = re.compile(r'"env"\s*:\s*\[([^\]]*)\]')
-_QUOTED_RE = re.compile(r'"([^"]+)"')
+REQUIRED_BINARIES = occommon.SANDBOX_BINARIES
 
 
 def _find_config(directory, names):
@@ -124,19 +122,29 @@ def opencode_config_path():
                         ("opencode.jsonc", "opencode.json"))
 
 
-def referenced_env_vars(path):
-    """Environment variable names a JSONC config lists in its provider env
-    arrays. A tolerant text scan: the file may have comments and evolve."""
+def missing_roots():
+    """The "roots" listed in config.json that are not directories. Read-only:
+    unlike load_config, this never writes a default config."""
+    path = CONFIG_DIR / "config.json"
     try:
-        text = Path(path).read_text()
-    except OSError:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
         return []
-    names = []
-    for block in _ENV_ARRAY_RE.findall(text):
-        for name in _QUOTED_RE.findall(block):
-            if name not in names:
-                names.append(name)
-    return names
+    if not isinstance(data, dict):
+        return []
+    missing = []
+    for raw in data.get("roots") or []:
+        if not isinstance(raw, str):
+            missing.append(repr(raw))
+            continue
+        try:
+            root = Path(raw).expanduser()
+        except (RuntimeError, ValueError):
+            missing.append(raw)
+            continue
+        if not root.is_dir():
+            missing.append(raw)
+    return missing
 
 
 def _copy_hint(name, target):
@@ -150,36 +158,34 @@ def _copy_hint(name, target):
             f"      cp {example} {target}")
 
 
-def preflight():
+def preflight(include_hints=False):
     """``(errors, warnings)`` for the start-up report; each a list of lines.
 
-    ``errors`` name what stops any project from starting; ``warnings`` name what
-    a new user should still set up. Nothing here writes config."""
+    ``errors`` name what stops every project from starting, so they stop the
+    dashboard; they are checked on every start. ``include_hints`` adds the
+    non-blocking guidance that belongs in ``--check`` (a missing Fence or
+    OpenCode config, a configured root that does not exist) and would otherwise
+    repeat on every start. Nothing here writes config."""
     errors, warnings = [], []
     missing = [name for name in REQUIRED_BINARIES if not shutil.which(name)]
     if missing:
         errors.append("not found in PATH: " + ", ".join(missing)
                       + "  (bwrap and socat come from your package manager;"
                         " fence and opencode from their own installers)")
-    config_home = _xdg("XDG_CONFIG_HOME", ".config")
+    if not include_hints:
+        return errors, warnings
 
+    config_home = _xdg("XDG_CONFIG_HOME", ".config")
     if fence_config_path() is None:
-        warnings.append("no Fence config, so a project has no policy of its own;"
+        warnings.append("no Fence config, so a project has no shared policy;"
                         "\n" + _copy_hint("fence.jsonc",
                                           config_home / "fence" / "fence.jsonc"))
-
-    opencode_config = opencode_config_path()
-    if opencode_config is None:
-        warnings.append("no OpenCode config, so there is no model provider yet;"
-                        "\n" + _copy_hint("opencode.jsonc",
-                                          config_home / "opencode" / "opencode.jsonc"))
-    else:
-        unset = [name for name in referenced_env_vars(opencode_config)
-                 if not os.environ.get(name)]
-        if unset:
-            warnings.append("provider key not set in this shell: " + ", ".join(unset)
-                            + f"  (referenced by {opencode_config}; export it in"
-                              " your shell profile before opening a project)")
+    if opencode_config_path() is None:
+        warnings.append("no OpenCode config, so no model provider is set up;"
+                        "\n    start from examples/opencode.jsonc, or run\n"
+                        "      opencode auth login")
+    for root in missing_roots():
+        warnings.append(f"configured root does not exist: {root}")
     return errors, warnings
 
 
@@ -570,8 +576,7 @@ def load_config(port_override=None):
         try:
             root = Path(raw).expanduser().resolve(strict=True)
         except (OSError, TypeError):
-            print(f"Warning: ignoring root that does not exist: {raw}", file=sys.stderr)
-            continue
+            continue  # reported by `ocdash.py --check`, not on every start
         if root.is_dir() and root not in roots:
             roots.append(root)
     if not roots:
@@ -652,7 +657,7 @@ class Run:
         self.password = password  # fresh for every start, memory only
         self.state = "starting"  # starting, running, stopped, failed
         self.error = None
-        self.warning = None  # e.g. the base policy does not allow writing
+        self.warning = None  # a non-blocking note about the running server
         self.settings_digest = None  # digest of the policy the sandbox read
         self.stopping = False
         self.project_lock = None  # occommon.ProjectLock, held while running
@@ -718,7 +723,7 @@ class Manager:
             path = Path(project["path"])
             if not path.is_dir():
                 raise UserError(f"project directory no longer exists: {path}")
-            for binary in ("bwrap", "fence", "opencode", "socat"):
+            for binary in occommon.SANDBOX_BINARIES:
                 if not shutil.which(binary):
                     raise UserError(f"{binary} not found in PATH")
             private = occommon.ensure_private(path)
@@ -752,9 +757,13 @@ class Manager:
             except OcError as exc:
                 project_lock.release()
                 raise UserError(str(exc))
-            warning = occommon.project_write_warning(resolved, path)
-            if warning:
-                print(f"Warning: {warning} ({path})", file=sys.stderr, flush=True)
+            # A project the agent cannot write cannot run: OpenCode keeps its
+            # database under the project. Refuse here too (the dashboard checks
+            # this before opening a tab), so a start never hangs to its timeout.
+            problems = occommon.readiness_problems(path, resolved)
+            if problems:
+                project_lock.release()
+                raise UserError("; ".join(problems))
             env = occommon.sandbox_env(private, password)
             cmd = occommon.server_command(port, settings, project_lock.sandbox_fd(),
                                           expose=[snapshot])
@@ -769,7 +778,6 @@ class Manager:
                 project_lock.release()
                 raise UserError(f"could not start Fence: {exc}")
             run = Run(proc, password)
-            run.warning = warning
             run.settings_digest = occommon.policy_digest(path)
             run.project_lock = project_lock
             self.runs[project["id"]] = run
@@ -1208,6 +1216,29 @@ class App:
         result["opencode"] = self._opencode_document(project)
         return result
 
+    def open_check(self, pid):
+        """What stops this project's server from starting, without starting it.
+
+        Run before the browser opens the project's tab, so a project that would
+        fail (or hang to the start timeout) is reported in the dashboard instead
+        of a new tab. Returns {"ok": bool, "problems": [lines]}."""
+        project = self.find(pid)
+        path = Path(project["path"])
+        problems = [f"{binary} not found in PATH"
+                    for binary in occommon.SANDBOX_BINARIES
+                    if not shutil.which(binary)]
+        if not path.is_dir():
+            problems.append(f"the project directory no longer exists: {path}")
+        if not problems:
+            try:
+                settings = occommon.write_project_files(path)
+                resolved = occommon.resolved_policy(settings)
+            except OcError as exc:
+                problems.append(str(exc))
+            else:
+                problems += occommon.readiness_problems(path, resolved)
+        return {"ok": not problems, "problems": problems}
+
     def edit_policy(self, pid, target="policy"):
         """Open a project policy file in the user's editor, on the host. The
         file is created first if it does not exist yet. `target` is "policy"
@@ -1488,6 +1519,8 @@ class Handler(BaseHTTPRequestHandler):
                 return app.transcript_handoff(pid, body.get("session"),
                                               body.get("format"),
                                               body.get("tools"))
+            if action == "check":
+                return app.open_check(pid)
             if action == "start":
                 app.manager.start(project)
                 return app.manager.info(project)
@@ -1534,6 +1567,7 @@ li{background:var(--card);border:1px solid var(--line);border-radius:8px;padding
 .more .menu button{border:none;background:none;text-align:left;padding:.35rem .55rem;border-radius:6px}
 .more .menu button:hover:not(:disabled){background:var(--bg)}
 .orphan{color:var(--bad)}
+.open-note{color:var(--bad);margin-top:.25rem}
 button,a.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:.3rem .7rem;cursor:pointer;text-decoration:none;display:inline-block}
 button:hover,a.btn:hover{border-color:var(--accent)}
 button:disabled{opacity:.5;cursor:default}
@@ -1747,6 +1781,30 @@ async function act(fn) {
 }
 
 let lastState = "";
+const openNotes = {};  // per project: why it would not open (shown in its row)
+function setOpenNote(id, message) {
+  if (message) openNotes[id] = message; else delete openNotes[id];
+  lastState = "";  // force the next render to redraw the row's note
+}
+async function openProject(p) {
+  const href = "/open/" + p.id;
+  const name = "ocdash-" + p.id;
+  // Already running: just show it (reusing its tab), no check needed.
+  if (p.state === "running" || p.state === "starting") {
+    setOpenNote(p.id, "");
+    window.open(href, name);
+    return;
+  }
+  setOpenNote(p.id, "");
+  try {
+    const d = await api("/api/projects/" + p.id + "/check", {});
+    if (d.ok) { window.open(href, name); return; }
+    setOpenNote(p.id, "Cannot open: " + d.problems.join(" "));
+  } catch (e) {
+    if (e.message !== "unauthorized") setOpenNote(p.id, "Cannot open: " + e.message);
+  }
+  refresh();
+}
 function render(state) {
   const text = JSON.stringify(state);
   if (text === lastState) return;
@@ -1774,6 +1832,9 @@ function render(state) {
     const cls = !p.exists ? "missing" : p.state;
     const active = p.state === "starting" || p.state === "running";
     const stateDiv = el("div", { class: "state " + cls }, label);
+    if (openNotes[p.id]) {
+      stateDiv.append(el("div", { class: "open-note" }, openNotes[p.id]));
+    }
     if (orphan) {
       const plural = orphan.count === 1 ? "" : "s";
       stateDiv.append(el("span", {
@@ -1791,7 +1852,7 @@ function render(state) {
       el("div", { class: "actions" },
         (p.in_use
           ? el("button", { class: "btn primary", disabled: true, title: "This project is already open in " + lockWhat }, "Open")
-          : el("a", { class: "btn primary", href: "/open/" + p.id, target: "ocdash-" + p.id, title: "Open the project, reusing its tab if already open and starting its server if it is not running" }, "Open")),
+          : el("button", { class: "btn primary", title: "Open the project, reusing its tab if already open and starting its server if it is not running", onclick: () => openProject(p) }, "Open")),
         el("button", { disabled: !active, onclick: () => act(() => api("/api/projects/" + p.id + "/stop", {})) }, "Stop"),
         el("button", { onclick: () => showPolicy(p) }, "Config"),
         el("button", { onclick: () => showTranscript(p) }, "Transcript"),
@@ -2188,11 +2249,13 @@ OPEN_HTML = r"""<!doctype html>
 :root{color-scheme:light dark}
 body{font:16px/1.5 system-ui,sans-serif;display:grid;place-items:center;min-height:100vh;margin:0}
 main{max-width:30rem;padding:1rem;text-align:center}
+pre{text-align:left;max-height:40vh;overflow:auto;font-size:.8rem;white-space:pre-wrap}
 </style>
 </head>
 <body>
 <main>
 <p id="msg">Starting project…</p>
+<pre id="log" hidden></pre>
 <p><a href="/">Back to the dashboard</a></p>
 </main>
 <script>
@@ -2223,8 +2286,17 @@ async function api(path, body) {
 }
 
 (async () => {
+  const showLog = async () => {
+    try {
+      const d = await api("/api/projects/" + id + "/log");
+      const pre = document.getElementById("log");
+      pre.hidden = false;
+      pre.textContent = d.log || "(no output yet)";
+    } catch (e) { /* the log is best-effort */ }
+  };
   try {
     await api("/api/projects/" + id + "/start", {});
+    const started = Date.now();
     for (;;) {
       const state = await api("/api/state");
       const p = state.projects.find((x) => x.id === id);
@@ -2237,9 +2309,12 @@ async function api(path, body) {
       }
       if (p.state === "failed" || p.state === "stopped") {
         say("Could not start " + p.name + ": " + (p.error || p.state));
+        await showLog();
         return;
       }
       say("Starting " + p.name + "…");
+      // A slow start is silent otherwise; show what the server has said so far.
+      if (Date.now() - started > 2500) await showLog();
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
   } catch (e) { say(e.message); }
@@ -2275,7 +2350,7 @@ def main():
     # Report what is missing before touching anything else, so a new user is
     # told what to do (and `--check` can be used in a script without side
     # effects: no config is written, no port is bound).
-    errors, warnings = preflight()
+    errors, warnings = preflight(include_hints=args.check)
     fatal = report_preflight(errors, warnings)
     if args.check:
         if not errors and not warnings:

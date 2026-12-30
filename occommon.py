@@ -30,6 +30,9 @@ PROJECT_ID_FILE = "project-id"
 SNAPSHOT_FILE = "enforced-policy.md"
 USERNAME = "opencode"
 POLICY_BASE = "@base"
+# The tools a project's server needs; the dashboard and the launchers check them
+# before starting one.
+SANDBOX_BINARIES = ("bwrap", "fence", "opencode", "socat")
 
 # Host-side, per-project configuration: ~/.config/ocdash/projects/<id>/.
 HOST_CONFIG_NAME = "ocdash"
@@ -922,6 +925,25 @@ def project_write_warning(resolved, project):
         if candidate == project or candidate in project.parents:
             return None
     return NOT_WRITABLE_WARNING
+
+
+def readiness_problems(project, resolved):
+    """What stops a project's sandboxed server from starting, as messages.
+
+    ``resolved`` is the parsed ``fence config show --settings`` output, or None
+    when the policy could not be resolved. An empty list means the project is
+    ready. A project the agent cannot write cannot run: OpenCode keeps its
+    database and snapshots under ``<project>/.opencode-local``, so a read-only
+    project makes the server fail (see docs/design-notes.md, "Getting started").
+    Binaries are checked separately, with ``require_binaries``."""
+    path = Path(project)
+    if not path.is_dir():
+        return [f"the project directory no longer exists: {path}"]
+    if resolved is None:
+        return ["the project's Fence policy could not be resolved; "
+                "use Config > Show resolved rules to see why"]
+    warning = project_write_warning(resolved, path)
+    return [warning] if warning else []
 
 
 def _entries_from_document(document):

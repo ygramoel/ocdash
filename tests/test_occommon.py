@@ -443,6 +443,34 @@ class WriteWarningTests(unittest.TestCase):
         self.assertIsNone(occommon.project_write_warning(None, "/home/j/o/proj"))
 
 
+class ReadinessTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name) / "proj"
+        self.project.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_ready_when_the_project_is_writable(self):
+        self.assertEqual(occommon.readiness_problems(
+            self.project, {"filesystem": {"allowWrite": ["."]}}), [])
+
+    def test_unresolved_policy_is_a_problem(self):
+        problems = occommon.readiness_problems(self.project, None)
+        self.assertTrue(any("could not be resolved" in p for p in problems))
+
+    def test_no_write_access_is_a_problem(self):
+        self.assertEqual(occommon.readiness_problems(
+            self.project, {"filesystem": {"allowWrite": ["/elsewhere"]}}),
+            [occommon.NOT_WRITABLE_WARNING])
+
+    def test_missing_directory_is_a_problem(self):
+        problems = occommon.readiness_problems(Path(self.tmp.name) / "gone",
+                                               {"filesystem": {}})
+        self.assertTrue(any("no longer exists" in p for p in problems))
+
+
 class OpenCodePolicyTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

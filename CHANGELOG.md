@@ -9,11 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `ocdash.py` now prints a short start-up preflight: what is still missing
-  (sandbox binaries, a Fence config, an OpenCode provider, and the provider's
-  key environment variable) and the command to fix each. It is advisory and
-  never writes config, and only a missing sandbox binary stops the dashboard.
-  `ocdash.py --check` runs the same check for a script, with no side effects.
+- `ocdash.py` checks its sandbox tools at start-up and stops with a clear
+  message if one (`bwrap`, `fence`, `opencode`, `socat`) is missing. The fuller
+  checklist — missing config files, no provider, a `roots` entry that does not
+  exist — is `ocdash.py --check`, which exits with no side effects, so it is not
+  repeated on every start.
+- **Opening a project is checked first.** A project that cannot start is
+  reported in its dashboard row instead of opening a tab that shows an opaque
+  error after up to 30 s. What is refused: a missing binary, a Fence policy that
+  does not resolve, or one that does not let the agent write the project
+  (OpenCode keeps its database under the project). The start page now shows the
+  server's log tail while a slow start is in progress and on failure; `ocweb.py`
+  and `octui.py` run the same check before starting.
 - A project can now add **command rules** to its host-side policy
   (`~/.config/ocdash/projects/<id>/policy.jsonc`): `command.deny` blocks a
   command in the project, and `command.allow` permits one the shared config

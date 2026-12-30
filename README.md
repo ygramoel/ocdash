@@ -185,13 +185,14 @@ From a clone, run the dashboard:
 ocdash.py
 ```
 
-On first run it prints a short preflight — anything still missing (a Fence
-policy, an OpenCode provider, the provider's key in your environment) with the
-command to fix it — then opens `http://127.0.0.1:8750/` and creates
-`~/.config/ocweb/config.json`. `ocdash.py --check` prints the same preflight and
-exits, without starting anything. Then click **Add project…**, pick a folder under
-an allowed root, and **Open**: the first Open starts the project's sandboxed
-server and opens it in a tab, and later Opens reuse that tab.
+On first run it checks that the sandbox tools are present — and stops with a
+clear message if one is missing — then opens `http://127.0.0.1:8750/` and creates
+`~/.config/ocweb/config.json`. `ocdash.py --check` prints a fuller checklist
+(missing config files, no provider, a `roots` entry that does not exist) and
+exits, without starting anything. Then click **Add project…**, pick a folder
+under an allowed root, and **Open**: Open is checked first, so a project that
+cannot start is reported in its dashboard row rather than in a new tab, and later
+Opens reuse the project's tab.
 
 The steps below are the detail behind the preflight; start each file from
 [`examples/`](examples/), which carry the comments and the settings this needs

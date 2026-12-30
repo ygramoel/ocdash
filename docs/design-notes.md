@@ -22,12 +22,24 @@ paths, hostnames or configuration are included.
 Goal 4 is a standing constraint on new work, not a one-off task. Two things
 serve it, and future extensions should keep them true.
 
-- **`ocdash.py` starts with a preflight.** It names what is still missing —
-  sandbox binaries, a Fence config, an OpenCode provider, and the provider's key
-  environment variable — and how to fix each, then continues unless a sandbox
-  binary is absent (nothing can start without it). It is advisory only: it never
-  writes config. `ocdash.py --check` runs the same check for a script, with no
-  side effects (no config written, no port bound).
+- **`ocdash.py` starts with a preflight, but keeps it quiet.** Only a missing
+  sandbox binary (`bwrap`/`fence`/`opencode`/`socat`) stops the dashboard:
+  nothing can start without it. Everything else — a missing Fence or OpenCode
+  config, a `roots` entry that does not exist, a provider that is not set up —
+  does not block browsing, so it is **not** repeated on every start (a warning
+  that repeats stops being read). `ocdash.py --check` prints the full list for a
+  script, with no side effects: no config written, no port bound.
+- **Opening a project is checked before the tab opens.** A project that would
+  fail to start is refused in the dashboard row instead of opening a tab that
+  shows an opaque error after up to 30 s. What is refused: a missing binary, a
+  Fence policy that does not resolve, and one that does not let the agent write
+  the project — OpenCode keeps its database under the project, so a read-only
+  project cannot run. `ocweb.py` and `octui.py` run the same gate, since they
+  start on one project. A provider that is not set up is deliberately **not**
+  gated: the server still starts and shows transcripts, and a model request
+  fails on its own. (An earlier draft checked the provider's key environment
+  variable, but OpenCode reads more config locations than ocdash documents and
+  can fall back to a default model, so that check was unreliable and dropped.)
 - **The bundled `examples/` are the recommended starting point**, not
   `fence config init`: Fence's starter is plain JSON without comments and omits
   what our example needs (for instance `"runtimeExecPolicy": "argv"`, which is
