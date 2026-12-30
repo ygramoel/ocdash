@@ -154,7 +154,9 @@ stored path points at the old location until you re-add it, so the entry shows
 - [`bwrap`](https://github.com/containers/bubblewrap) and `socat`
 - [`fence`](https://github.com/fencesandbox/fence) (tested with 0.1.67)
 - [`opencode`](https://opencode.ai) 2.x
-- Python 3.8+ (standard library only)
+- Python 3.8+ (standard library only), including the `sqlite3` module. A Python
+  built from source without the SQLite development files lacks it; see
+  [Troubleshooting](#troubleshooting).
 - A Fence policy that denies by default, and an OpenCode config with a provider.
   For the terminal interface the policy must also set `"allowPty": true` and
   allow reading the OpenCode install (`~/.opencode`, `~/.config/opencode`) — the
@@ -333,6 +335,13 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
 
 ## Troubleshooting
 
+- **`ModuleNotFoundError: No module named '_sqlite3'`** — the `python3` on your
+  `PATH` was built without SQLite support, which is common for a Python installed
+  with pyenv, conda or from source without the SQLite development files. See which
+  one runs with `python3 -c "import sys; print(sys.executable)"`, then either run
+  ocdash with your system Python (`/usr/bin/python3 ocdash.py`) or install the
+  development files and rebuild it (`sudo apt install libsqlite3-dev`, then, for
+  pyenv, `pyenv install --force <version>`).
 - **"port … already in use"** — a previous server did not stop cleanly. Stop it
   from the dashboard, or delete `<project>/.opencode-local/port` to pick a new one.
 - **Blank or stale OpenCode tab** — the web UI does not keep credentials across a

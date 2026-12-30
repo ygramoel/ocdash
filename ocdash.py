@@ -44,7 +44,6 @@ import secrets
 import shlex
 import shutil
 import signal
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -57,6 +56,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import occommon
 from occommon import OcError, PRIVATE_NAME, PORT_FILE, USERNAME
+
+# Exits with a readable message (see occommon.sqlite3_hint) when this Python
+# was built without sqlite3, instead of a bare ModuleNotFoundError.
+sqlite3 = occommon.require_sqlite3()
+
 import octranscript
 
 DEFAULT_DASHBOARD_PORT = 8750

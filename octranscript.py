@@ -26,7 +26,6 @@ import html
 import json
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -35,6 +34,10 @@ from pathlib import Path
 
 import occommon
 from occommon import OcError, PRIVATE_NAME
+
+# Exits with a readable message (see occommon.sqlite3_hint) when this Python
+# was built without sqlite3, instead of a bare ModuleNotFoundError.
+sqlite3 = occommon.require_sqlite3()
 
 DB_RELPATH = Path("data") / "opencode" / "opencode.db"
 

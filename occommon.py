@@ -220,6 +220,40 @@ def require_binaries(names):
             raise OcError(f"{binary} not found in PATH")
 
 
+def sqlite3_hint(python=None):
+    """The message shown when the running Python has no sqlite3 support."""
+    python = python or sys.executable
+    script = Path(sys.argv[0]).name or "ocdash.py"
+    return (
+        f"This Python has no working sqlite3 module:\n"
+        f"  {python}\n\n"
+        f"ocdash keeps each project's sessions in a SQLite database, so it needs\n"
+        f"the sqlite3 module. The compiled '_sqlite3' part is missing, which\n"
+        f"usually means this Python was built from source (pyenv, conda or a\n"
+        f"manual build) without the SQLite development files.\n\n"
+        f"Pick one:\n"
+        f"  * Use your system Python:  /usr/bin/python3 {script}\n"
+        f"  * Debian/Ubuntu/Mint:      sudo apt install python3-full\n"
+        f"  * pyenv or source Python:  sudo apt install libsqlite3-dev, then\n"
+        f"                             rebuild it, e.g. pyenv install --force <version>"
+    )
+
+
+def require_sqlite3():
+    """Return the sqlite3 module, or exit with a hint a new user can act on.
+
+    A Python built without the SQLite development files has no compiled
+    ``_sqlite3`` extension, so ``import sqlite3`` fails with a bare
+    ModuleNotFoundError that says nothing about the cure."""
+    try:
+        import sqlite3
+    except ModuleNotFoundError as exc:
+        if exc.name not in ("sqlite3", "_sqlite3"):
+            raise
+        raise SystemExit(sqlite3_hint()) from None
+    return sqlite3
+
+
 # --------------------------------------------------------------------- lock
 
 

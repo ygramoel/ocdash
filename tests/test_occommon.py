@@ -47,6 +47,17 @@ class PortTests(unittest.TestCase):
             self.assertFalse(occommon.port_free(port))
 
 
+class PythonRequirementTests(unittest.TestCase):
+    def test_require_sqlite3_returns_the_module(self):
+        self.assertTrue(callable(occommon.require_sqlite3().connect))
+
+    def test_hint_names_the_python_and_the_cure(self):
+        hint = occommon.sqlite3_hint("/opt/python/bin/python3")
+        self.assertIn("/opt/python/bin/python3", hint)
+        self.assertIn("_sqlite3", hint)
+        self.assertIn("libsqlite3-dev", hint)
+
+
 class PrivateStorageTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

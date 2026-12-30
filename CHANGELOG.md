@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ocdash.py` and `octranscript.py` now print an actionable message when the
+  Python running them has no `sqlite3` module (a bare `ModuleNotFoundError: No
+  module named '_sqlite3'`, common for a Python built from source without the
+  SQLite development files) instead of a traceback.
 - The launchers now check for `socat` alongside `bwrap`, `fence` and `opencode`.
   Fence needs it to build its network bridge, so a missing `socat` used to make
   a project fail with a confusing sandbox error instead of naming the missing
