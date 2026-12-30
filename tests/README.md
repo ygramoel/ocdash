@@ -69,7 +69,7 @@ matters: Fence binds exactly what each test needs — the project as `.`
 ## Stub sandbox tools (`tests/stubs`)
 
 `test_launchers.py` puts `tests/stubs` first on `PATH`, so the launchers see a
-fake `bwrap`, `fence` and `opencode` and never build a real sandbox:
+fake `bwrap`, `fence`, `opencode` and `socat` and never build a real sandbox:
 
 * `bwrap` records each invocation (argv, cwd, the XDG/npm/`OPENCODE_*`
   environment) to the file named by `OCDASH_TEST_STUB_LOG`, then, for a
@@ -79,6 +79,8 @@ fake `bwrap`, `fence` and `opencode` and never build a real sandbox:
 * `fence` answers `fence config show` with a small resolved config, so
   `ocdash.py`'s Verify action can be tested.
 * `opencode` is the minimal HTTP server, reused by the host-only smoke tests.
+* `socat` exists only to satisfy the launchers' preflight check; Fence is what
+  actually runs socat, and `fence` is stubbed here.
 
 The stubs are plain Python scripts and rely on their executable bit; keep it set
 (`chmod +x tests/stubs/*`). The environment variable `OCDASH_TEST_STUB_HANG=1`

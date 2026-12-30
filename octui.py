@@ -54,7 +54,7 @@ def main():
         parser.error(f"uninitialized project: {project}; run with --init first")
 
     try:
-        occommon.require_binaries(("bwrap", "fence", "opencode"))
+        occommon.require_binaries(("bwrap", "fence", "opencode", "socat"))
     except OcError as exc:
         parser.error(str(exc))
 

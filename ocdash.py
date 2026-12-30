@@ -612,7 +612,7 @@ class Manager:
             path = Path(project["path"])
             if not path.is_dir():
                 raise UserError(f"project directory no longer exists: {path}")
-            for binary in ("bwrap", "fence", "opencode"):
+            for binary in ("bwrap", "fence", "opencode", "socat"):
                 if not shutil.which(binary):
                     raise UserError(f"{binary} not found in PATH")
             private = occommon.ensure_private(path)

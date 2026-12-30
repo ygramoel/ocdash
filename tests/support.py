@@ -9,8 +9,8 @@ Layout of the suite
 
 ``test_occommon.py``, ``test_ocdash.py`` and ``test_launchers.py`` run anywhere,
 including inside an ocdash sandbox. ``test_launchers.py`` replaces
-``bwrap``/``fence``/``opencode`` with the stubs in ``tests/stubs`` (by putting
-that directory first on ``PATH``), so the real launchers can be exercised
+``bwrap``/``fence``/``opencode``/``socat`` with the stubs in ``tests/stubs`` (by
+putting that directory first on ``PATH``), so the real launchers can be exercised
 without creating a real sandbox.
 
 ``test_smoke_host.py`` needs the real ``bwrap`` and ``fence`` and is skipped

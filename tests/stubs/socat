@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Test double for socat.
+
+The launchers only check that ``socat`` is on ``PATH``; Fence is what actually
+runs it, and ``fence`` is stubbed in these tests, so this stub just satisfies the
+preflight check. It records each invocation and exits 0.
+
+Environment:
+    OCDASH_TEST_STUB_LOG   file to append one JSON record per invocation
+"""
+
+import json
+import os
+import sys
+import time
+
+
+def _record():
+    path = os.environ.get("OCDASH_TEST_STUB_LOG")
+    if not path:
+        return
+    entry = {"kind": "socat", "argv": sys.argv[1:], "cwd": os.getcwd()}
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry) + "\n")
+
+
+_record()
+
+if os.environ.get("OCDASH_TEST_STUB_HANG") == "1":
+    time.sleep(3600)
+
+sys.exit(0)

@@ -1,10 +1,10 @@
 """Launcher tests that use the stub sandbox tools in ``tests/stubs``.
 
-``bwrap``/``fence``/``opencode`` are shadowed by stubs placed first on PATH, so
-the real launchers run their whole code path (argument handling, storage, lock,
-readiness poll) without creating a real sandbox. This is what makes it possible
-to exercise ``ocweb.py`` and ``octui.py`` from inside an ocdash sandbox, where a
-nested sandbox cannot be created.
+``bwrap``/``fence``/``opencode``/``socat`` are shadowed by stubs placed first
+on PATH, so the real launchers run their whole code path (argument handling,
+storage, lock, readiness poll) without creating a real sandbox. This is what
+makes it possible to exercise ``ocweb.py`` and ``octui.py`` from inside an
+ocdash sandbox, where a nested sandbox cannot be created.
 """
 
 import json

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The launchers now check for `socat` alongside `bwrap`, `fence` and `opencode`.
+  Fence needs it to build its network bridge, so a missing `socat` used to make
+  a project fail with a confusing sandbox error instead of naming the missing
+  tool.
+
 ## [0.8.0] - 2026-12-29
 
 ### Added

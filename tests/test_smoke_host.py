@@ -29,7 +29,8 @@ from tests import support  # noqa: F401  (puts the repository root on sys.path)
 def _host_sandbox_available():
     if os.environ.get("FENCE_SANDBOX") == "1":
         return False
-    if not (shutil.which("bwrap") and shutil.which("fence")):
+    if not (shutil.which("bwrap") and shutil.which("fence")
+            and shutil.which("socat")):
         return False
     try:
         subprocess.run(["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
@@ -40,8 +41,8 @@ def _host_sandbox_available():
 
 
 HOST_ONLY = not _host_sandbox_available()
-SKIP_REASON = ("needs the real bwrap/fence outside ocdash; skipped when the "
-               "suite itself runs in a sandbox")
+SKIP_REASON = ("needs the real bwrap/fence/socat outside ocdash; skipped when "
+               "the suite itself runs in a sandbox")
 
 
 def _fake_opencode(path):
