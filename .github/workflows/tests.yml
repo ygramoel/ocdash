@@ -1,8 +1,12 @@
 name: tests
 
 on:
+  # Every branch push; tag pushes are excluded (release.yml runs the fast layer
+  # once for a release tag). Do NOT switch this to `tags-ignore: ["**"]`:
+  # defining only a tag filter also stops branch pushes from firing, so the
+  # workflow would never run.
   push:
-    tags-ignore: ["**"]
+    branches: ["**"]
   workflow_dispatch:
 
 permissions:
