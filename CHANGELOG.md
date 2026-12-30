@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A project can now add **command rules** to its host-side policy
+  (`~/.config/ocdash/projects/<id>/policy.jsonc`): `command.deny` blocks a
+  command in the project, and `command.allow` permits one the shared config
+  denies. Fence checks `allow` before `deny`, so a project can carve a narrow
+  exception out of a strict global rule (allow `git push origin docs` while the
+  shared config denies `git push`). Also on the command line, as
+  `--allow-command` / `--deny-command` for `ocweb.py` and `octui.py`.
 - The advisory snapshot the agent reads at session start
   (`.opencode-local/enforced-policy.md`) and the dashboard's **Show resolved
   rules** view now include Fence's command policy, so a denied command such as

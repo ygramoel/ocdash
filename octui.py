@@ -38,6 +38,11 @@ def main():
                         help="let this project write to PATH (repeatable)")
     parser.add_argument("-d", "--allow-domain", action="append", metavar="DOMAIN",
                         help="let this project reach DOMAIN (repeatable)")
+    parser.add_argument("--deny-command", action="append", metavar="COMMAND",
+                        help="block COMMAND in this project (repeatable)")
+    parser.add_argument("--allow-command", action="append", metavar="COMMAND",
+                        help="permit COMMAND in this project, overriding a matching "
+                             "global deny (repeatable)")
     args = parser.parse_args()
 
     try:
@@ -61,16 +66,20 @@ def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         parser.error("octui.py needs a terminal; run it from an interactive shell")
 
-    if args.allow_read or args.allow_write or args.allow_domain:
+    if (args.allow_read or args.allow_write or args.allow_domain
+            or args.deny_command or args.allow_command):
         try:
-            entries = occommon.update_personal_policy(project, args.allow_read,
-                                                      args.allow_write, args.allow_domain)
+            entries = occommon.update_personal_policy(
+                project, args.allow_read, args.allow_write, args.allow_domain,
+                args.allow_command, args.deny_command)
         except OcError as exc:
             parser.error(str(exc))
         print(f"Updated this project's host policy: "
               f"{len(entries['allowRead'])} read folder(s), "
               f"{len(entries['allowWrite'])} write folder(s), "
-              f"{len(entries['allowedDomains'])} domain(s)", flush=True)
+              f"{len(entries['allowedDomains'])} domain(s), "
+              f"{len(entries['allowCommands'])} allowed and "
+              f"{len(entries['denyCommands'])} denied command(s)", flush=True)
 
     try:
         private = occommon.ensure_private(project)

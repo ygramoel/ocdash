@@ -268,6 +268,15 @@ class AppTests(CaseWithConfig):
         with self.assertRaises(occommon.OcError):
             self.app.set_policy(pid, {"allow_domains": ["*"]})
 
+    def test_policy_command_round_trip(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        result = self.app.set_policy(pid, {"allow_commands": ["git push origin docs"],
+                                           "deny_commands": ["npm publish"]})
+        self.assertEqual(result["allow_commands"], ["git push origin docs"])
+        self.assertEqual(result["deny_commands"], ["npm publish"])
+        self.assertEqual(self.app.policy(pid)["deny_commands"], ["npm publish"])
+
     def test_resolved_policy_uses_fence(self):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]

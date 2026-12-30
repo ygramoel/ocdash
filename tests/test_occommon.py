@@ -314,6 +314,32 @@ class PolicyTests(unittest.TestCase):
         document = occommon.compose_fence_policy(self.project, self.host, False)
         self.assertEqual(document["network"]["allowedDomains"], ["a.example"])
 
+    def test_write_then_read_carries_command_rules(self):
+        entries = occommon.empty_policy()
+        entries["denyCommands"].append("npm publish")
+        entries["allowCommands"].append("git push origin docs")
+        path = self.host / occommon.HOST_POLICY_FILE
+        occommon.write_policy_entries(path, entries)
+        back = occommon.read_policy_entries(path)
+        self.assertEqual(back["denyCommands"], ["npm publish"])
+        self.assertEqual(back["allowCommands"], ["git push origin docs"])
+
+    def test_compose_carries_command_rules(self):
+        entries = occommon.empty_policy()
+        entries["denyCommands"].append("npm publish")
+        entries["allowCommands"].append("git push origin docs")
+        occommon.write_policy_entries(self.host / occommon.HOST_POLICY_FILE, entries)
+        document = occommon.compose_fence_policy(self.project, self.host, False)
+        self.assertEqual(document["command"]["deny"], ["npm publish"])
+        self.assertEqual(document["command"]["allow"], ["git push origin docs"])
+
+    def test_policy_command_validation(self):
+        self.assertEqual(occommon.policy_command("  git   push "), "git push")
+        self.assertEqual(occommon.policy_command("sudo"), "sudo")
+        for bad in ("", "   ", "git\x00push", "x" * 201):
+            with self.assertRaises(PolicyError):
+                occommon.policy_command(bad)
+
     def test_policy_folder_validation(self):
         shared = self.project / "shared"
         shared.mkdir()
@@ -386,6 +412,11 @@ class EnforcedSummaryTests(unittest.TestCase):
         self.assertIn("## Commands", text)
         self.assertIn("- Denied (explicit): git push, sudo", text)
         self.assertIn("built-in default deny list", text)
+
+    def test_lists_allowed_commands_that_override_a_deny(self):
+        text = self._summary({"command": {"allow": ["git push origin docs"]}})
+        self.assertIn("- Allowed (overrides a matching deny): git push origin docs",
+                      text)
 
     def test_no_defaults_note_when_fence_defaults_are_off(self):
         text = self._summary({"command": {"deny": ["gh api"]}})

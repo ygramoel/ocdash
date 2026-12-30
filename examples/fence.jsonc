@@ -93,10 +93,17 @@
   },
 
   "command": {
-    // Detect multi-token commands executed indirectly by other commands.
+    // Block whole command prefixes ("git push", "npm publish"). Fence matches
+    // them in direct commands, chains, pipelines and shell invocations; with
+    // "argv" below it also catches commands an agent runs indirectly.
     "runtimeExecPolicy": "argv",
-    // Defaults add a built-in deny list.
+    // Add Fence's built-in deny list (shutdown, reboot, mkfs, chroot, ...).
     "useDefaults": true,
+    // An entry in "allow" overrides a matching entry in "deny" -- this list,
+    // the built-in defaults, and a project policy merged on top of this file.
+    // It is how a project relaxes a strict global rule, e.g. allow
+    // "git push origin docs" while "git push" stays denied below.
+    "allow": [],
     "deny": [
       // Git commands that modify remote state
       "git push",

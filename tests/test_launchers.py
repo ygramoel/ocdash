@@ -128,6 +128,8 @@ class ServerLauncherTests(LauncherCase):
         proc = self.launcher("ocweb.py", ["--init", "--no-browser", "--port",
                                           str(port), "--allow-read", str(shared),
                                           "--allow-domain", "example.com",
+                                          "--allow-command", "git push origin docs",
+                                          "--deny-command", "npm publish",
                                           str(self.project)])
         try:
             self.assertTrue(proc.wait_for("Server ready", timeout=30),
@@ -140,12 +142,16 @@ class ServerLauncherTests(LauncherCase):
         entries = occommon.read_policy_entries(host / occommon.HOST_POLICY_FILE)
         self.assertEqual(entries["allowRead"], [str(shared.resolve())])
         self.assertEqual(entries["allowedDomains"], ["example.com"])
+        self.assertEqual(entries["allowCommands"], ["git push origin docs"])
+        self.assertEqual(entries["denyCommands"], ["npm publish"])
         # The generated policy (used with --settings) carries them plus denyWrite.
         text = (host / "fence.jsonc").read_text()
         generated = json.loads(text.split("\n", 3)[3])
         self.assertEqual(generated["extends"], "@base")
         self.assertEqual(generated["filesystem"]["allowRead"], [str(shared.resolve())])
         self.assertIn("fence.json", generated["filesystem"]["denyWrite"])
+        self.assertEqual(generated["command"]["allow"], ["git push origin docs"])
+        self.assertEqual(generated["command"]["deny"], ["npm publish"])
         # The same entries are mirrored into OpenCode's own permission layer,
         # together with the advisory snapshot instruction.
         opencode = json.loads((self.project / "opencode.json").read_text())

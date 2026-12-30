@@ -452,8 +452,8 @@ def tui_command(settings, sync_fd=None, expose=()):
 # named in the generated policy's denyWrite.
 
 
-# Written when a project has no personal entries yet, so the file documents the
-# three things a project can add. Whole-line comments and empty arrays only.
+# Written when a project has no personal entries yet, so the file documents what
+# a project can add. Whole-line comments and empty arrays only.
 POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not shared with clones.
 // Whole-line // comments are allowed. List items are comma-separated (not
 // comma-terminated); a trailing comma before ] or } is accepted too.
@@ -474,6 +474,18 @@ POLICY_TEMPLATE = """// Extra access for this project, on this computer. Not sha
     "allowedDomains": [
       // one domain per line, e.g. "docs.example.com"
     ]
+  },
+  "command": {
+    "deny": [
+      // commands to block in this project, one whole command prefix per line,
+      // e.g. "npm publish"
+    ],
+    "allow": [
+      // commands to permit here even when the common config denies them: an
+      // entry here overrides a matching "deny" (and Fence's built-in deny
+      // list), which is how a project relaxes a strict global policy.
+      // One whole command prefix per line, e.g. "git push origin docs"
+    ]
   }
 }
 """
@@ -492,7 +504,8 @@ SHARED_TEMPLATE = """// Domains this project may reach, shared with every clone 
 
 
 def empty_policy():
-    return {"allowRead": [], "allowWrite": [], "allowedDomains": []}
+    return {"allowRead": [], "allowWrite": [], "allowedDomains": [],
+            "allowCommands": [], "denyCommands": []}
 
 
 def _string_list(value):
@@ -720,25 +733,32 @@ def _read_json_object(path):
 
 
 def read_policy_entries(path):
-    """The allowRead/allowWrite/allowedDomains of a JSONC policy file."""
+    """The allowRead/allowWrite/allowedDomains and command allow/deny of a JSONC
+    policy file."""
     entries = empty_policy()
     data = _read_json_object(path)
     if not isinstance(data, dict):
         return entries
     filesystem = data.get("filesystem") or {}
     network = data.get("network") or {}
+    command = data.get("command") or {}
     if isinstance(filesystem, dict):
         entries["allowRead"] = _string_list(filesystem.get("allowRead"))
         entries["allowWrite"] = _string_list(filesystem.get("allowWrite"))
     if isinstance(network, dict):
         entries["allowedDomains"] = _string_list(network.get("allowedDomains"))
+    if isinstance(command, dict):
+        entries["allowCommands"] = _string_list(command.get("allow"))
+        entries["denyCommands"] = _string_list(command.get("deny"))
     return entries
 
 
 def write_policy_entries(path, entries):
     """Write the host-side personal policy (policy.jsonc). With no entries the
     commented template is written instead, so the file documents itself."""
-    if not (entries["allowRead"] or entries["allowWrite"] or entries["allowedDomains"]):
+    entries = {**empty_policy(), **entries}
+    if not any(entries[key] for key in ("allowRead", "allowWrite", "allowedDomains",
+                                        "allowCommands", "denyCommands")):
         write_private_file(Path(path), POLICY_TEMPLATE)
         return
     document = {}
@@ -751,9 +771,18 @@ def write_policy_entries(path, entries):
         document["filesystem"] = filesystem
     if entries["allowedDomains"]:
         document["network"] = {"allowedDomains": entries["allowedDomains"]}
+    command = {}
+    if entries["denyCommands"]:
+        command["deny"] = entries["denyCommands"]
+    if entries["allowCommands"]:
+        command["allow"] = entries["allowCommands"]
+    if command:
+        document["command"] = command
     header = ("// Personal access for this project, on this computer. Not shared\n"
               "// with clones. Whole-line // comments are allowed; list items are\n"
-              "// comma-separated, and a trailing comma is accepted.\n")
+              "// comma-separated, and a trailing comma is accepted.\n"
+              "// A command in \"command\".\"allow\" overrides a matching one in\n"
+              "// \"command\".\"deny\", including the common config's deny list.\n")
     write_private_file(Path(path), header + json.dumps(document, indent=2) + "\n")
 
 
@@ -781,6 +810,13 @@ def compose_fence_policy(project, host, share_domains):
     document = {"extends": POLICY_BASE, "filesystem": filesystem}
     if domains:
         document["network"] = {"allowedDomains": domains}
+    command = {}
+    if entries["denyCommands"]:
+        command["deny"] = entries["denyCommands"]
+    if entries["allowCommands"]:
+        command["allow"] = entries["allowCommands"]
+    if command:
+        document["command"] = command
     return document
 
 
@@ -844,7 +880,10 @@ def write_enforced_summary(host, resolved):
             lines.append(f"- {label}: " + (", ".join(values) if values else "(none)"))
         lines.append("")
         lines.append("## Commands")
+        allowed = _string_list(commands.get("allow"))
         denied = _string_list(commands.get("deny"))
+        if allowed:
+            lines.append("- Allowed (overrides a matching deny): " + ", ".join(allowed))
         lines.append("- Denied (explicit): "
                      + (", ".join(denied) if denied else "(none)"))
         if commands.get("useDefaults"):
@@ -1068,7 +1107,8 @@ def prepare_project(project):
     return settings, snapshot, resolved
 
 
-def set_personal_policy(project, allow_read, allow_write, allow_domains):
+def set_personal_policy(project, allow_read, allow_write, allow_domains,
+                        allow_commands=None, deny_commands=None):
     """Replace the host-side personal policy with the given entries."""
     project = Path(project)
     ensure_private(project)
@@ -1077,11 +1117,14 @@ def set_personal_policy(project, allow_read, allow_write, allow_domains):
     _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
     _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
     _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
+    _extend(entries, "allowCommands", [policy_command(v) for v in allow_commands or []])
+    _extend(entries, "denyCommands", [policy_command(v) for v in deny_commands or []])
     write_policy_entries(host / HOST_POLICY_FILE, entries)
     return entries
 
 
-def update_personal_policy(project, allow_read, allow_write, allow_domains):
+def update_personal_policy(project, allow_read, allow_write, allow_domains,
+                           allow_commands=None, deny_commands=None):
     """Add entries to the host-side personal policy, keeping what is there."""
     project = Path(project)
     ensure_private(project)
@@ -1091,6 +1134,8 @@ def update_personal_policy(project, allow_read, allow_write, allow_domains):
     _extend(entries, "allowRead", [policy_folder(v) for v in allow_read or []])
     _extend(entries, "allowWrite", [policy_folder(v) for v in allow_write or []])
     _extend(entries, "allowedDomains", [policy_domain(v) for v in allow_domains or []])
+    _extend(entries, "allowCommands", [policy_command(v) for v in allow_commands or []])
+    _extend(entries, "denyCommands", [policy_command(v) for v in deny_commands or []])
     write_policy_entries(path, entries)
     return entries
 
@@ -1251,6 +1296,22 @@ def policy_domain(raw):
             "refusing the catch-all domain '*'; edit the file by hand if you want it")
     if not DOMAIN_RE.match(value):
         raise PolicyError(f"not a valid domain: {raw}")
+    return value
+
+
+def policy_command(raw):
+    """A command prefix for Fence's command deny/allow list, e.g. "git push".
+
+    Fence matches whole command prefixes and normalizes internal whitespace, so
+    the value is collapsed the same way; a bare executable and a prefix with
+    arguments ("sudo", "git push origin docs") are both valid."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise PolicyError("a command is required")
+    value = " ".join(raw.split())
+    if any(ord(ch) < 32 for ch in value):
+        raise PolicyError(f"not a valid command: {raw!r}")
+    if len(value) > 200:
+        raise PolicyError("a command prefix is too long (200 characters max)")
     return value
 
 

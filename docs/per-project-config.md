@@ -8,10 +8,11 @@ By default there is one shared configuration and every project uses it:
   providers.
 
 Sometimes a single project needs more: access to a folder shared with a few
-other projects, or an extra web domain. A project's extra access is kept **on
-the host**, per project — never in the project directory. This matters for
-security: the agent can write the project directory, so a policy file there
-would let it rewrite its own confinement. The design and its rationale are in
+other projects, an extra web domain, or a command the shared policy blocks. A
+project's extra access is kept **on the host**, per project — never in the
+project directory. This matters for security: the agent can write the project
+directory, so a policy file there would let it rewrite its own confinement. The
+design and its rationale are in
 [`design-host-side-policy.md`](design-host-side-policy.md).
 
 ## Where a project's configuration lives
@@ -20,7 +21,7 @@ For a project with id `<id>` (stored in `<project>/.opencode-local/project-id`):
 
 | File | Purpose |
 |------|---------|
-| `~/.config/ocdash/projects/<id>/policy.jsonc` | **Your** extra access: read/write folders and web domains. Edit this. |
+| `~/.config/ocdash/projects/<id>/policy.jsonc` | **Your** extra access: read/write folders, web domains and command rules. Edit this. |
 | `~/.config/ocdash/projects/<id>/fence.jsonc` | Generated. The effective Fence policy, passed with `fence --settings`. Do not edit. |
 | `~/.config/ocdash/projects/<id>/enforced-policy.md` | Generated. A snapshot of the resolved policy, exposed to the sandbox read-only so the agent can read it. |
 | `~/.config/ocdash/projects/<id>/project.json` | Metadata: the project path, the shared-domains flag, and any one-time migration. |
@@ -45,9 +46,22 @@ the base and deduplicated, so you only add what is missing:
   },
   "network": {
     "allowedDomains": ["docs.example.com", "*.example.org"]
+  },
+  "command": {
+    "deny":  ["npm publish"],              // block it in this project
+    "allow": ["git push origin docs"]      // or permit one the base denies
   }
 }
 ```
+
+Command rules use Fence's semantics: `command.deny` blocks a command prefix in
+this project, and `command.allow` permits one that would otherwise be denied —
+including a `deny` from the shared config or from Fence's built-in list. Fence
+checks `allow` before `deny`, so a project can carve a narrow exception out of a
+strict global rule (allow `git push origin docs` even though the shared config
+denies `git push`). Multi-token rules like these only reach the commands an
+agent runs indirectly when the shared config sets `"runtimeExecPolicy": "argv"`
+in its `command` section — see [`examples/fence.jsonc`](../examples/fence.jsonc).
 
 An empty or missing `policy.jsonc` means "nothing extra". `~` is expanded, and
 `"."` is the project directory. The catch-all domain `*` is refused by the
@@ -63,7 +77,7 @@ dashboard and the CLI; edit the file by hand if you really want it.
     second editable field for the committed `.ocdash/shared-domains.jsonc`, with
     its own **Open in editor** and **Save**; and
   - **Show resolved rules** — runs `fence config show --settings` and shows the
-    resolved `filesystem`, `network` and the project's `opencode.json`.
+    resolved `filesystem`, `network`, `command` and the project's `opencode.json`.
 
   Each **Save** is enabled only when its field — or, for the shared-domains
   one, the **Use shared domains** toggle — has changed. **Open in editor** runs `$VISUAL`/`$EDITOR` (or `xdg-open`),
@@ -78,7 +92,9 @@ dashboard and the CLI; edit the file by hand if you really want it.
   ```sh
   ocweb.py --allow-read ~/shared/reference-data \
            --allow-write ~/shared/scratch \
-           --allow-domain docs.example.com ~/projects/myapp
+           --allow-domain docs.example.com \
+           --deny-command "npm publish" \
+           --allow-command "git push origin docs" ~/projects/myapp
   ```
 
 Both ways write the host `policy.jsonc`; changes to the Fence half apply when the

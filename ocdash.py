@@ -1052,6 +1052,8 @@ class App:
             "allow_read": entries["allowRead"],
             "allow_write": entries["allowWrite"],
             "allow_domains": entries["allowedDomains"],
+            "allow_commands": entries["allowCommands"],
+            "deny_commands": entries["denyCommands"],
             "share_domains": bool(metadata.get("share_domains")),
             "shared_present": occommon.shared_domains_present(path),
             "migrated_from": migrated,
@@ -1068,10 +1070,13 @@ class App:
             occommon.set_policy_text(path, body.get("policy_text"))
         if "shared_text" in body:
             occommon.set_shared_text(path, body.get("shared_text"))
-        if any(key in body for key in ("allow_read", "allow_write", "allow_domains")):
+        if any(key in body for key in ("allow_read", "allow_write", "allow_domains",
+                                       "allow_commands", "deny_commands")):
             occommon.set_personal_policy(path, body.get("allow_read"),
                                          body.get("allow_write"),
-                                         body.get("allow_domains"))
+                                         body.get("allow_domains"),
+                                         body.get("allow_commands"),
+                                         body.get("deny_commands"))
         if "share_domains" in body:
             occommon.set_share_domains(path, bool(body.get("share_domains")))
         occommon.write_project_files(path)
@@ -1546,7 +1551,8 @@ summary{cursor:pointer;color:var(--accent);font-weight:600}
   <details id="pol-help">
     <summary>What is this?</summary>
     <ul class="help">
-      <li>A project can add <b>extra access</b> on top of the common Fence config (<code>~/.config/fence/fence.json</code>): extra read-only paths, extra read-write paths, and extra web domains.</li>
+      <li>A project can add <b>extra access</b> on top of the common Fence config (<code>~/.config/fence/fence.json</code>): extra read-only paths, extra read-write paths, extra web domains, and command rules.</li>
+      <li>Command rules use <code>command.deny</code> to block a command in this project, and <code>command.allow</code> to permit one. An <b>allow overrides a matching deny</b> — including a deny from the common config or Fence's built-in list — so a project can relax a strict global policy for one command, e.g. allow <code>git push origin docs</code> while the common config denies <code>git push</code>.</li>
       <li>The policy file is stored <b>outside the project</b>, so it is never committed or shared through git, and the agent cannot rewrite it.</li>
       <li>Extra <b>domains</b> can optionally be <b>shared through git</b> (the toggle below); those live in <code>.ocdash/shared-domains.jsonc</code> in the project.</li>
       <li>So Fence's extra access is not blocked by OpenCode, ocdash also writes a matching <code>opencode.json</code> in the project, which OpenCode picks up automatically.</li>

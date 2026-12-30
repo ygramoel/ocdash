@@ -47,6 +47,12 @@ def main():
                         help="let this project write to PATH (repeatable)")
     parser.add_argument("-d", "--allow-domain", action="append", metavar="DOMAIN",
                         help="let this project reach DOMAIN (repeatable)")
+    parser.add_argument("--deny-command", action="append", metavar="COMMAND",
+                        help="block COMMAND in this project (repeatable); written "
+                             "to the project's host policy")
+    parser.add_argument("--allow-command", action="append", metavar="COMMAND",
+                        help="permit COMMAND in this project, overriding a matching "
+                             "global deny (repeatable)")
     args = parser.parse_args()
 
     try:
@@ -103,16 +109,20 @@ def main():
             parser.error(f"port file must not be a symlink: {port_path}")
         port_path.write_text(f"{port}\n")
 
-    if args.allow_read or args.allow_write or args.allow_domain:
+    if (args.allow_read or args.allow_write or args.allow_domain
+            or args.deny_command or args.allow_command):
         try:
-            entries = occommon.update_personal_policy(project, args.allow_read,
-                                                      args.allow_write, args.allow_domain)
+            entries = occommon.update_personal_policy(
+                project, args.allow_read, args.allow_write, args.allow_domain,
+                args.allow_command, args.deny_command)
         except PolicyError as exc:
             parser.error(str(exc))
         print(f"Updated this project's host policy: "
               f"{len(entries['allowRead'])} read folder(s), "
               f"{len(entries['allowWrite'])} write folder(s), "
-              f"{len(entries['allowedDomains'])} domain(s)", flush=True)
+              f"{len(entries['allowedDomains'])} domain(s), "
+              f"{len(entries['allowCommands'])} allowed and "
+              f"{len(entries['denyCommands'])} denied command(s)", flush=True)
 
     # Fresh credentials for every run. 24 random bytes as hex (48 chars) keeps
     # "opencode:<password>" a multiple of 3 bytes, so the base64 token has no
