@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `ocdash.py` now prints a short start-up preflight: what is still missing
+  (sandbox binaries, a Fence config, an OpenCode provider, and the provider's
+  key environment variable) and the command to fix each. It is advisory and
+  never writes config, and only a missing sandbox binary stops the dashboard.
+  `ocdash.py --check` runs the same check for a script, with no side effects.
 - A project can now add **command rules** to its host-side policy
   (`~/.config/ocdash/projects/<id>/policy.jsonc`): `command.deny` blocks a
   command in the project, and `command.allow` permits one the shared config

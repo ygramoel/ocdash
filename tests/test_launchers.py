@@ -177,5 +177,24 @@ class TuiLauncherTests(LauncherCase):
         self.assertEqual(argv[12:], ["--", "opencode", "--standalone"])
 
 
+class PreflightLauncherTests(LauncherCase):
+    def test_check_warns_without_configs_and_exits_zero(self):
+        proc = self.launcher("ocdash.py", ["--check"])
+        code = proc.wait(timeout=15)
+        self.assertEqual(code, 0, proc.output())
+        self.assertIn("no Fence config", proc.output())
+
+    def test_check_passes_with_configs_and_exits_zero(self):
+        config = Path(self.env["XDG_CONFIG_HOME"])
+        (config / "fence").mkdir(parents=True)
+        (config / "fence" / "fence.jsonc").write_text("{}")
+        (config / "opencode").mkdir()
+        (config / "opencode" / "opencode.jsonc").write_text("{}")
+        proc = self.launcher("ocdash.py", ["--check"])
+        code = proc.wait(timeout=15)
+        self.assertEqual(code, 0, proc.output())
+        self.assertIn("all checks passed", proc.output())
+
+
 if __name__ == "__main__":
     unittest.main()

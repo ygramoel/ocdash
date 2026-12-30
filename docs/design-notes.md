@@ -13,6 +13,34 @@ paths, hostnames or configuration are included.
    one project's agent cannot read another project's data.
 3. Use OpenCode's browser interface, with automatic login and a stable
    per-project address, or its terminal interface for a single project.
+4. Be approachable for someone who has not met Fence, bubblewrap or OpenCode
+   before: cloning the repository and running `ocdash.py` should nearly be
+   enough, with the remaining detail discoverable while using it.
+
+## Getting started (an onboarding goal)
+
+Goal 4 is a standing constraint on new work, not a one-off task. Two things
+serve it, and future extensions should keep them true.
+
+- **`ocdash.py` starts with a preflight.** It names what is still missing —
+  sandbox binaries, a Fence config, an OpenCode provider, and the provider's key
+  environment variable — and how to fix each, then continues unless a sandbox
+  binary is absent (nothing can start without it). It is advisory only: it never
+  writes config. `ocdash.py --check` runs the same check for a script, with no
+  side effects (no config written, no port bound).
+- **The bundled `examples/` are the recommended starting point**, not
+  `fence config init`: Fence's starter is plain JSON without comments and omits
+  what our example needs (for instance `"runtimeExecPolicy": "argv"`, which is
+  what makes command rules reach an agent's indirect commands). A user who
+  already knows Fence can still run `fence config init` and take responsibility
+  for it.
+- **Explain at the point of use.** The Config dialog explains its own fields,
+  and the policy files carry short comments, so a user who does not know Fence's
+  vocabulary can still proceed.
+
+When adding a feature, prefer defaults that work for a first-time user and
+surface the detail where it is used, rather than adding another prerequisite
+step to the quick start.
 
 ## Part 1 — Sandbox and storage
 

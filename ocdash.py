@@ -90,6 +90,108 @@ STATE_DIR = _xdg("XDG_STATE_HOME", ".local/state") / "ocweb"
 LOG_DIR = STATE_DIR / "logs"
 
 
+# ---------------------------------------------------------------- preflight
+#
+# A start-up check that names what a new user still has to do, so that cloning
+# the repository and running ocdash.py is close to enough. Advisory only: it
+# reports and never writes configuration. A missing sandbox binary stops the
+# dashboard (no project could start); a missing config file is only a warning,
+# because the dashboard still runs and the user can fix it while it does.
+# See docs/design-notes.md, "Getting started".
+
+REQUIRED_BINARIES = ("bwrap", "fence", "opencode", "socat")
+_ENV_ARRAY_RE = re.compile(r'"env"\s*:\s*\[([^\]]*)\]')
+_QUOTED_RE = re.compile(r'"([^"]+)"')
+
+
+def _find_config(directory, names):
+    for name in names:
+        path = Path(directory) / name
+        if path.is_file() and not path.is_symlink():
+            return path
+    return None
+
+
+def fence_config_path():
+    """The user's default Fence config, or None if it is not there."""
+    return _find_config(_xdg("XDG_CONFIG_HOME", ".config") / "fence",
+                        ("fence.jsonc", "fence.json"))
+
+
+def opencode_config_path():
+    """The user's OpenCode config, or None if it is not there."""
+    return _find_config(_xdg("XDG_CONFIG_HOME", ".config") / "opencode",
+                        ("opencode.jsonc", "opencode.json"))
+
+
+def referenced_env_vars(path):
+    """Environment variable names a JSONC config lists in its provider env
+    arrays. A tolerant text scan: the file may have comments and evolve."""
+    try:
+        text = Path(path).read_text()
+    except OSError:
+        return []
+    names = []
+    for block in _ENV_ARRAY_RE.findall(text):
+        for name in _QUOTED_RE.findall(block):
+            if name not in names:
+                names.append(name)
+    return names
+
+
+def _copy_hint(name, target):
+    """The lines that copy a bundled example config into place."""
+    example = Path(__file__).resolve().parent / "examples" / name
+    if not example.is_file():
+        return (f"    start from examples/{name} in the ocdash checkout and\n"
+                f"    write it to {target}")
+    return ("    copy the example and edit it for your setup:\n"
+            f"      mkdir -p {target.parent}\n"
+            f"      cp {example} {target}")
+
+
+def preflight():
+    """``(errors, warnings)`` for the start-up report; each a list of lines.
+
+    ``errors`` name what stops any project from starting; ``warnings`` name what
+    a new user should still set up. Nothing here writes config."""
+    errors, warnings = [], []
+    missing = [name for name in REQUIRED_BINARIES if not shutil.which(name)]
+    if missing:
+        errors.append("not found in PATH: " + ", ".join(missing)
+                      + "  (bwrap and socat come from your package manager;"
+                        " fence and opencode from their own installers)")
+    config_home = _xdg("XDG_CONFIG_HOME", ".config")
+
+    if fence_config_path() is None:
+        warnings.append("no Fence config, so a project has no policy of its own;"
+                        "\n" + _copy_hint("fence.jsonc",
+                                          config_home / "fence" / "fence.jsonc"))
+
+    opencode_config = opencode_config_path()
+    if opencode_config is None:
+        warnings.append("no OpenCode config, so there is no model provider yet;"
+                        "\n" + _copy_hint("opencode.jsonc",
+                                          config_home / "opencode" / "opencode.jsonc"))
+    else:
+        unset = [name for name in referenced_env_vars(opencode_config)
+                 if not os.environ.get(name)]
+        if unset:
+            warnings.append("provider key not set in this shell: " + ", ".join(unset)
+                            + f"  (referenced by {opencode_config}; export it in"
+                              " your shell profile before opening a project)")
+    return errors, warnings
+
+
+def report_preflight(errors, warnings):
+    """Print the preflight report; return 1 when something is fatal, else 0."""
+    for message in warnings:
+        print(f"Warning: {message}", file=sys.stderr, flush=True)
+    for message in errors:
+        print(f"Error: {message}", file=sys.stderr, flush=True)
+    return 1 if errors else 0
+
+
 class UserError(OcError):
     """An error with an HTTP status, safe to show to the person using the UI.
     occommon raises the OcError base class directly; the HTTP layer maps both
@@ -2166,7 +2268,23 @@ def main():
     parser.add_argument("--port", type=int, help="dashboard port (default: from config.json)")
     parser.add_argument("--no-browser", action="store_true",
                         help="do not open a browser; print the dashboard link instead")
+    parser.add_argument("--check", action="store_true",
+                        help="run the start-up preflight and exit")
     args = parser.parse_args()
+
+    # Report what is missing before touching anything else, so a new user is
+    # told what to do (and `--check` can be used in a script without side
+    # effects: no config is written, no port is bound).
+    errors, warnings = preflight()
+    fatal = report_preflight(errors, warnings)
+    if args.check:
+        if not errors and not warnings:
+            print("Preflight: all checks passed.", flush=True)
+        return fatal
+    if fatal:
+        print("Fix the error(s) above, then start ocdash again.",
+              file=sys.stderr, flush=True)
+        return 1
 
     config = load_config(args.port)
     secret = load_secret()

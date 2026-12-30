@@ -962,5 +962,53 @@ class HttpTests(CaseWithConfig):
         self.assertIn(b'class="tool"', served)
 
 
+class PreflightTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config_home = Path(self.tmp.name)
+        self.env = {"XDG_CONFIG_HOME": str(self.config_home),
+                    "PATH": os.environ.get("PATH", "")}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_finds_fence_and_opencode_configs_preferring_jsonc(self):
+        fence_jsonc = self.config_home / "fence" / "fence.jsonc"
+        fence_jsonc.parent.mkdir(parents=True)
+        fence_jsonc.write_text("{}")
+        (fence_jsonc.parent / "fence.json").write_text("{}")
+        opencode = self.config_home / "opencode" / "opencode.json"
+        opencode.parent.mkdir(parents=True)
+        opencode.write_text("{}")
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(ocdash.fence_config_path(), fence_jsonc)
+            self.assertEqual(ocdash.opencode_config_path(), opencode)
+
+    def test_referenced_env_vars_reads_provider_env_arrays(self):
+        path = self.config_home / "opencode.jsonc"
+        path.write_text('// comment\n{"providers": {"p": {'
+                        '"env": ["A_KEY", "B_KEY"]}}}\n')
+        self.assertEqual(ocdash.referenced_env_vars(path), ["A_KEY", "B_KEY"])
+
+    def test_missing_configs_are_warnings_not_errors(self):
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            errors, warnings = ocdash.preflight()
+        # The stub-free PATH still has the sandbox tools in this test image only
+        # by accident; assert on the config checks, which are PATH-independent.
+        text = "\n".join(warnings)
+        self.assertIn("no Fence config", text)
+        self.assertIn("no OpenCode config", text)
+
+    def test_unset_provider_key_is_reported(self):
+        (self.config_home / "fence").mkdir()
+        (self.config_home / "fence" / "fence.json").write_text("{}")
+        opencode = self.config_home / "opencode" / "opencode.jsonc"
+        opencode.parent.mkdir()
+        opencode.write_text('{"providers": {"p": {"env": ["OCDASH_TEST_KEY"]}}}')
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            _, warnings = ocdash.preflight()
+        self.assertTrue(any("OCDASH_TEST_KEY" in line for line in warnings))
+
+
 if __name__ == "__main__":
     unittest.main()

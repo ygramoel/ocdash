@@ -179,23 +179,32 @@ See [Troubleshooting](#troubleshooting).
 
 ## Quick start
 
-1. Write a Fence policy at `~/.config/fence/fence.jsonc` (see
-   [`examples/fence.jsonc`](examples/fence.jsonc)).
-2. Put your provider key in the environment, e.g.
-   `export MELIOUS_API_KEY=…` in your shell profile.
-3. Configure a provider in `~/.config/opencode/opencode.jsonc` (see
-   [`examples/opencode.jsonc`](examples/opencode.jsonc)).
-4. Start the dashboard:
+From a clone, run the dashboard:
 
-   ```sh
-   ocdash.py
-   ```
+```sh
+ocdash.py
+```
 
-   It opens `http://127.0.0.1:8750/` and creates
-   `~/.config/ocweb/config.json` on first run.
-5. Click **Add project…**, pick a folder under an allowed root, then **Open**.
-   The first Open starts the project's sandboxed server and opens it in a tab;
-   later Opens reuse that tab.
+On first run it prints a short preflight — anything still missing (a Fence
+policy, an OpenCode provider, the provider's key in your environment) with the
+command to fix it — then opens `http://127.0.0.1:8750/` and creates
+`~/.config/ocweb/config.json`. `ocdash.py --check` prints the same preflight and
+exits, without starting anything. Then click **Add project…**, pick a folder under
+an allowed root, and **Open**: the first Open starts the project's sandboxed
+server and opens it in a tab, and later Opens reuse that tab.
+
+The steps below are the detail behind the preflight; start each file from
+[`examples/`](examples/), which carry the comments and the settings this needs
+(Fence's own `fence config init` produces a bare file instead).
+
+1. A Fence policy at `~/.config/fence/fence.jsonc`
+   ([`examples/fence.jsonc`](examples/fence.jsonc)). The important part is
+   `"runtimeExecPolicy": "argv"`, which makes command rules reach the commands an
+   agent runs indirectly.
+2. Your provider key in the environment, e.g. `export MELIOUS_API_KEY=…` in your
+   shell profile.
+3. An OpenCode provider in `~/.config/opencode/opencode.jsonc`
+   ([`examples/opencode.jsonc`](examples/opencode.jsonc)).
 
 For a single project from the shell:
 
