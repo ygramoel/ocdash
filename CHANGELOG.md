@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The advisory snapshot the agent reads at session start
+  (`.opencode-local/enforced-policy.md`) and the dashboard's **Show resolved
+  rules** view now include Fence's command policy, so a denied command such as
+  `git push` is visible rather than only implied by the network allowlist.
+
 ### Fixed
 
 - `ocdash.py` and `octranscript.py` now print an actionable message when the

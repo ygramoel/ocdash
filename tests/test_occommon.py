@@ -366,6 +366,37 @@ class PolicyTests(unittest.TestCase):
         self.assertTrue((host2 / occommon.HOST_POLICY_FILE).exists())
 
 
+class EnforcedSummaryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.host = Path(self.tmp.name) / "host"
+        self.host.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _summary(self, resolved):
+        return occommon.write_enforced_summary(self.host, resolved).read_text()
+
+    def test_lists_the_explicit_command_deny_list_and_the_defaults_note(self):
+        text = self._summary({
+            "filesystem": {"allowRead": ["/data"]},
+            "command": {"useDefaults": True, "deny": ["git push", "sudo"]},
+        })
+        self.assertIn("## Commands", text)
+        self.assertIn("- Denied (explicit): git push, sudo", text)
+        self.assertIn("built-in default deny list", text)
+
+    def test_no_defaults_note_when_fence_defaults_are_off(self):
+        text = self._summary({"command": {"deny": ["gh api"]}})
+        self.assertIn("gh api", text)
+        self.assertNotIn("built-in default deny list", text)
+
+    def test_no_command_policy_says_none(self):
+        text = self._summary({"filesystem": {}, "network": {}})
+        self.assertIn("- Denied (explicit): (none)", text)
+
+
 class WriteWarningTests(unittest.TestCase):
     def test_warning_when_the_project_is_not_writable(self):
         self.assertEqual(

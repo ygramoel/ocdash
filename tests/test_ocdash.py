@@ -277,6 +277,7 @@ class AppTests(CaseWithConfig):
             result = self.app.resolved_policy(pid)
         self.assertIn("filesystem", result)
         self.assertEqual(result["network"]["allowedDomains"], ["example.com"])
+        self.assertEqual(result["commands"]["deny"], ["git push"])
 
     def test_share_toggle_round_trip(self):
         directory = self.make_dir("proj")

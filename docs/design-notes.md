@@ -206,8 +206,9 @@ ocdash therefore manages a strict-JSON `<project>/fence.json` (Fence accepts
 recognises as its own, and it steps aside if a `fence.jsonc` exists, because
 Fence prefers `.jsonc`. The dashboard's **Config** dialog and `ocweb.py`'s
 `--allow-read` / `--allow-write` / `--allow-domain` flags write this file;
-**Verify** runs `fence config show` for the project and shows the resolved
-`filesystem` and `network`. Folder paths are resolved and must exist, the
+**Verify** (the Config dialog's **Show resolved rules**) runs `fence config show`
+for the project and shows the resolved `filesystem`, `network` and `command`
+policy. Folder paths are resolved and must exist, the
 catch-all domain `*` is refused, and the file is created mode 600. Since it holds
 personal paths, it should be git-ignored in a shared project.
 

@@ -1090,13 +1090,14 @@ class App:
         except OcError as exc:
             raise UserError(str(exc))
         data = occommon.resolved_policy(settings)
-        result = {"filesystem": {}, "network": {}}
+        result = {"filesystem": {}, "network": {}, "commands": {}}
         if data is None:
             result["error"] = \
                 "could not read the resolved policy ('fence config show --settings')"
         else:
             result["filesystem"] = data.get("filesystem", {})
             result["network"] = data.get("network", {})
+            result["commands"] = data.get("command", {})
         result["opencode"] = self._opencode_document(project)
         return result
 
@@ -2054,6 +2055,7 @@ $("pol-verify").onclick = async () => {
     const parts = [];
     parts.push("filesystem: " + JSON.stringify(d.filesystem, null, 2));
     parts.push("network: " + JSON.stringify(d.network, null, 2));
+    parts.push("commands: " + JSON.stringify(d.commands, null, 2));
     parts.push("opencode.json permissions: " +
       (d.opencode ? JSON.stringify(d.opencode.permissions, null, 2) : "none"));
     box.textContent = parts.join("\n");

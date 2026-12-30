@@ -31,6 +31,7 @@ if sys.argv[1:3] == ["config", "show"]:
     print(json.dumps({
         "filesystem": {"defaultDenyRead": True, "allowWrite": ["."]},
         "network": {"allowedDomains": ["example.com"]},
+        "command": {"useDefaults": True, "deny": ["git push"]},
     }))
     sys.exit(0)
 
