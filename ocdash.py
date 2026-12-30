@@ -1376,7 +1376,7 @@ HTML_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-i
 
 PROJECT_ACTION = re.compile(
     r"/api/projects/([0-9a-f]{12})/"
-    r"(policy/resolved|policy/edit|policy|login|log|start|stop|remove|move|repair|sessions|transcript)")
+    r"(policy/resolved|policy/edit|policy|login|log|start|stop|remove|move|repair|sessions|transcript|check)")
 
 TRANSCRIPT_CSP = "default-src 'none'; style-src 'unsafe-inline'"
 TRANSCRIPT_LINK = re.compile(r"/transcript/([A-Za-z0-9_-]{16,64})")
@@ -1498,7 +1498,7 @@ class Handler(BaseHTTPRequestHandler):
             pid, action = match.groups()
             get_only = ("login", "log", "policy/resolved", "sessions")
             post_only = ("start", "stop", "remove", "move", "repair", "transcript",
-                         "policy/edit")
+                         "policy/edit", "check")
             if (action in get_only and method != "GET") or \
                     (action in post_only and method != "POST"):
                 raise UserError("not found", 404)

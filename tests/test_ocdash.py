@@ -876,6 +876,24 @@ class HttpTests(CaseWithConfig):
     def test_unknown_path_is_404(self):
         self.assertEqual(self.raw("GET", "/nope")[0], 404)
 
+    def test_project_check_route_is_reachable(self):
+        # Regression: the route must be listed in PROJECT_ACTION, or the
+        # dashboard's check-then-open gets "not found" and never opens.
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        env = support.stub_path_env()
+        env["XDG_CONFIG_HOME"] = str(self.config_dir)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(occommon, "resolved_policy",
+                                  return_value={"filesystem": {"allowWrite": ["."]}}):
+            status, body, _ = self.raw(
+                "POST", f"/api/projects/{pid}/check",
+                {"Authorization": "Bearer secret",
+                 "Content-Type": "application/json",
+                 "Content-Length": "2"}, b"{}")
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(body)["ok"])
+
     def test_wrong_host_is_403(self):
         self.assertEqual(
             self.raw("GET", "/api/ping", {"Host": "evil.example"})[0], 403)
