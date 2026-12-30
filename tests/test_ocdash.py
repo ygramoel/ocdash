@@ -1065,6 +1065,25 @@ class PreflightTests(unittest.TestCase):
         self.assertTrue(any("does not exist" in line for line in warnings),
                         warnings)
 
+    def test_missing_binaries_each_get_an_install_hint(self):
+        def which(name):
+            return None if name in ("bwrap", "fence", "opencode") else "/usr/bin/" + name
+        with mock.patch("ocdash.shutil.which", side_effect=which), \
+                mock.patch.dict(os.environ, self.env, clear=True):
+            errors, _ = ocdash.preflight()
+        self.assertEqual(len(errors), 1)
+        text = errors[0]
+        self.assertIn("not found in PATH: bwrap, fence, opencode", text)
+        self.assertIn("fence: https://github.com/fencesandbox/fence", text)
+        self.assertIn("opencode: https://opencode.ai", text)
+        self.assertIn("bubblewrap", text)
+
+    def test_install_hint_names_a_url_or_a_package(self):
+        self.assertEqual(ocdash._install_hint("fence"),
+                         "https://github.com/fencesandbox/fence")
+        self.assertIn("bubblewrap", ocdash._install_hint("bwrap"))
+        self.assertIn("socat", ocdash._install_hint("socat"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -158,6 +158,36 @@ def _copy_hint(name, target):
             f"      cp {example} {target}")
 
 
+# Where to get each sandbox binary. bubblewrap and socat are distribution
+# packages, so the hint uses whichever package manager this machine has; fence
+# and opencode come from their own project, so the hint is a URL (a command
+# like `curl ... | sh` is the thing most likely to go stale).
+_UPSTREAM_INSTALL = {
+    "fence": "https://github.com/fencesandbox/fence",
+    "opencode": "https://opencode.ai",
+}
+_PACKAGE_NAME = {"bwrap": "bubblewrap", "socat": "socat"}
+_PACKAGE_MANAGERS = (
+    ("apt-get", "sudo apt install {}"),
+    ("dnf", "sudo dnf install {}"),
+    ("yum", "sudo yum install {}"),
+    ("pacman", "sudo pacman -S {}"),
+    ("zypper", "sudo zypper install {}"),
+    ("apk", "sudo apk add {}"),
+)
+
+
+def _install_hint(binary):
+    """A one-line hint for a missing sandbox binary."""
+    if binary in _UPSTREAM_INSTALL:
+        return _UPSTREAM_INSTALL[binary]
+    package = _PACKAGE_NAME.get(binary, binary)
+    for manager, command in _PACKAGE_MANAGERS:
+        if shutil.which(manager):
+            return f"install the '{package}' package  ({command.format(package)})"
+    return f"install the '{package}' package with your distribution"
+
+
 def preflight(include_hints=False):
     """``(errors, warnings)`` for the start-up report; each a list of lines.
 
@@ -169,9 +199,9 @@ def preflight(include_hints=False):
     errors, warnings = [], []
     missing = [name for name in REQUIRED_BINARIES if not shutil.which(name)]
     if missing:
-        errors.append("not found in PATH: " + ", ".join(missing)
-                      + "  (bwrap and socat come from your package manager;"
-                        " fence and opencode from their own installers)")
+        errors.append("\n".join(
+            ["not found in PATH: " + ", ".join(missing)]
+            + [f"    {name}: {_install_hint(name)}" for name in missing]))
     if not include_hints:
         return errors, warnings
 

@@ -10,10 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `ocdash.py` checks its sandbox tools at start-up and stops with a clear
-  message if one (`bwrap`, `fence`, `opencode`, `socat`) is missing. The fuller
-  checklist — missing config files, no provider, a `roots` entry that does not
-  exist — is `ocdash.py --check`, which exits with no side effects, so it is not
-  repeated on every start.
+  message if one (`bwrap`, `fence`, `opencode`, `socat`) is missing, naming where
+  to get it (the package manager for `bubblewrap` and `socat`; the project URL
+  for `fence` and `opencode`). The fuller checklist — missing config files, no
+  provider, a `roots` entry that does not exist — is `ocdash.py --check`, which
+  exits with no side effects, so it is not repeated on every start.
 - **Opening a project is checked first.** A project that cannot start is
   reported in its dashboard row instead of opening a tab that shows an opaque
   error after up to 30 s. What is refused: a missing binary, a Fence policy that

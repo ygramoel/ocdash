@@ -24,11 +24,14 @@ serve it, and future extensions should keep them true.
 
 - **`ocdash.py` starts with a preflight, but keeps it quiet.** Only a missing
   sandbox binary (`bwrap`/`fence`/`opencode`/`socat`) stops the dashboard:
-  nothing can start without it. Everything else — a missing Fence or OpenCode
-  config, a `roots` entry that does not exist, a provider that is not set up —
-  does not block browsing, so it is **not** repeated on every start (a warning
-  that repeats stops being read). `ocdash.py --check` prints the full list for a
-  script, with no side effects: no config written, no port bound.
+  nothing can start without it, and the message names where each one comes from
+  (the distribution package for `bubblewrap`/`socat`, via the package manager
+  this machine has; the project URL for `fence`/`opencode`). Everything else — a
+  missing Fence or OpenCode config, a `roots` entry that does not exist, a
+  provider that is not set up — does not block browsing, so it is **not**
+  repeated on every start (a warning that repeats stops being read).
+  `ocdash.py --check` prints the full list for a script, with no side effects:
+  no config written, no port bound.
 - **Opening a project is checked before the tab opens.** A project that would
   fail to start is refused in the dashboard row instead of opening a tab that
   shows an opaque error after up to 30 s. What is refused: a missing binary, a
