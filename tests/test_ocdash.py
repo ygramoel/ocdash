@@ -1043,11 +1043,13 @@ class PreflightTests(unittest.TestCase):
 
     def test_start_up_does_not_nag_about_missing_configs(self):
         # A missing config does not block the dashboard, so it is not repeated
-        # on every start; it belongs in --check.
-        with mock.patch.dict(os.environ, self.env, clear=True):
+        # on every start; it belongs in --check. A CI runner has none of the
+        # sandbox tools, so stub the lookup to keep this about the config.
+        with mock.patch("ocdash.shutil.which", return_value="/usr/bin/tool"), \
+                mock.patch.dict(os.environ, self.env, clear=True):
             errors, warnings = ocdash.preflight()
         self.assertEqual(warnings, [])
-        self.assertEqual(errors, [])  # PATH is intact, so no binary errors
+        self.assertEqual(errors, [])
 
     def test_check_hints_name_the_missing_configs(self):
         with mock.patch.dict(os.environ, self.env, clear=True):
