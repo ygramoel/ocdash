@@ -201,7 +201,9 @@ Opens reuse the project's tab.
 
 The steps below are the detail behind the preflight; start each file from
 [`examples/`](examples/), which carry the comments and the settings this needs
-(Fence's own `fence config init` produces a bare file instead).
+(Fence's own `fence config init` produces a bare file instead). Steps 2 and 3 are
+optional to begin with: OpenCode's free models work with no provider configured,
+so a first project can run straight away.
 
 1. A Fence policy at `~/.config/fence/fence.jsonc`
    ([`examples/fence.jsonc`](examples/fence.jsonc)). The important part is
@@ -211,6 +213,11 @@ The steps below are the detail behind the preflight; start each file from
    shell profile.
 3. An OpenCode provider in `~/.config/opencode/opencode.jsonc`
    ([`examples/opencode.jsonc`](examples/opencode.jsonc)).
+
+Steps 2 and 3 are edits on the host, and deliberately not something the agent can
+do for you: the sandbox lets it read `~/.config/opencode`, never write it (that
+rule keeps an agent from changing how it reaches the network). So ask it to work
+out what your provider block should say, and make the edit yourself.
 
 For a single project from the shell:
 

@@ -42,7 +42,12 @@ serve it, and future extensions should keep them true.
   project; a wrong `opencode` reaches them as OpenCode's own windowing error in
   the terminal. A provider that is not set up is deliberately **not**
   gated: the server still starts and shows transcripts, and OpenCode's free
-  models can be selected and used with no provider configured at all. (An
+  models can be selected and used with no provider configured at all. That is
+  also the intended first run — a newcomer gets a working agent immediately, and
+  can use it to work out a provider. The provider config stays host-side by
+  construction (`~/.config/opencode` is readable in the sandbox, never writable,
+  and the project's `opencode.json` is write-denied), so the agent proposes and
+  the person applies the edit. (An
   earlier draft checked the provider's key environment variable, but OpenCode
   reads more config locations than ocdash documents and falls back to a free
   model, so that check was unreliable and dropped.)
@@ -432,6 +437,10 @@ build, so it was deferred.
   X11 is a documented escape), the session D-Bus for portals, `/dev/dri` and
   likely `--no-sandbox` for Chromium, which weakens the containment.
 - Optional single-project frontend mode (see above).
+- Confirm whether `opencode auth login` on the host is of any use to a sandboxed
+  server, or whether to keep naming only the provider-in-config route: ocdash
+  redirects OpenCode's data directory into the project, so credentials written
+  outside the sandbox may not be the ones the server reads.
 - Hide the provider key from the agent (a local credential proxy).
 - Optional systemd user unit to start the dashboard at login.
 - Optional local reverse proxy giving each project a stable hostname, so a

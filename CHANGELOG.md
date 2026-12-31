@@ -21,12 +21,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `opencode v…`); neither runs on a plain start, because the probe spawns a
   process. Should a start get that far and die, its log is read for the Wayland/X11
   windowing failure and reported as the desktop app.
-- The "no OpenCode config" hint no longer reads as though nothing can run: it says
-  that no provider *of your own* is set up, and that OpenCode's free models still
-  work. The design notes now record that as measured — a session can run with no
-  provider configured — which is why that check was never a gate. The example
-  policy says which domains that fallback needs, and the README's requirements do
-  too.
+- The "no OpenCode config" hint no longer reads as though nothing can run: it
+  presents OpenCode's free models as a fine way to start, and copies the example
+  config into place the way the missing-Fence hint already did. Adding a provider
+  is an edit on the host, and the hint now says so — the sandbox lets the agent
+  read that config, never write it — instead of suggesting `opencode auth login`,
+  whose credentials may not reach a server whose data directory ocdash redirects
+  into the project (an open item). The design notes record the free-model run as
+  measured, and the example policy and the README say which domains it needs.
 
 ## [0.9.0] - 2026-12-30
 
