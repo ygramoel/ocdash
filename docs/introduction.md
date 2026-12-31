@@ -36,9 +36,10 @@ You do not need to understand all of these to use ocdash, but it helps to know
 what each one does.
 
 **OpenCode** — the AI coding agent. Open and source-available, usable from a
-terminal, a browser or a desktop app. ocdash runs it inside Fence and lets you
-use either its browser interface (`opencode serve`) or its terminal interface
-(the TUI, via `octui.py`).
+terminal, a browser or a desktop app. ocdash runs its **CLI** inside Fence — the
+desktop app is a GUI and cannot run in the sandbox — and lets you use either the
+CLI's browser interface (`opencode serve`) or its terminal interface (the TUI,
+via `octui.py`).
 → <https://opencode.ai>
 
 **bubblewrap (`bwrap`)** — a low-level Linux tool that builds a sandbox out of

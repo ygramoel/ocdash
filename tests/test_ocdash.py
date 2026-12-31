@@ -11,6 +11,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -1024,8 +1026,14 @@ class PreflightTests(unittest.TestCase):
         self._patch = mock.patch.object(ocdash, "CONFIG_DIR",
                                         self.config_home / "ocweb")
         self._patch.start()
+        # The --check probe runs `opencode --version`; keep these tests off the
+        # opencode this machine happens to have (tests that want a banner patch
+        # opencode_version themselves, which wins while it is active).
+        self._probe = mock.patch("ocdash.opencode_version", return_value=None)
+        self._probe.start()
 
     def tearDown(self):
+        self._probe.stop()
         self._patch.stop()
         self.tmp.cleanup()
 
@@ -1077,7 +1085,10 @@ class PreflightTests(unittest.TestCase):
         text = errors[0]
         self.assertIn("not found in PATH: bwrap, fence, opencode", text)
         self.assertIn("fence: https://github.com/fencesandbox/fence", text)
-        self.assertIn("opencode: https://opencode.ai", text)
+        self.assertIn("opencode: install the OpenCode CLI (not the desktop app):",
+                      text)
+        self.assertIn("https://opencode.ai/v2/install", text)
+        self.assertIn("npm install -g @opencode/cli", text)
         self.assertIn("bubblewrap", text)
 
     def test_install_hint_names_a_url_or_a_package(self):
@@ -1085,6 +1096,132 @@ class PreflightTests(unittest.TestCase):
                          "https://github.com/fencesandbox/fence")
         self.assertIn("bubblewrap", ocdash._install_hint("bwrap"))
         self.assertIn("socat", ocdash._install_hint("socat"))
+        # https://opencode.ai/ leads with the desktop app, which cannot serve in
+        # the sandbox, so the hint has to name the CLI installers.
+        self.assertIn("not the desktop app", ocdash._install_hint("opencode"))
+
+    def test_check_warns_when_opencode_is_the_desktop_app(self):
+        with mock.patch("ocdash.shutil.which",
+                        side_effect=lambda name: "/usr/bin/" + name), \
+                mock.patch("ocdash.opencode_version",
+                           return_value="opencode-rune 2.7.0 (stable)"), \
+                mock.patch.dict(os.environ, self.env, clear=True):
+            _, warnings = ocdash.preflight(include_hints=True)
+        self.assertTrue(any("desktop app" in line for line in warnings), warnings)
+
+    def test_a_normal_start_does_not_probe_opencode(self):
+        # The probe spawns a process, so it belongs in --check only.
+        with mock.patch("ocdash.shutil.which", return_value="/usr/bin/tool"), \
+                mock.patch("ocdash.opencode_version") as probe, \
+                mock.patch.dict(os.environ, self.env, clear=True):
+            ocdash.preflight()
+        probe.assert_not_called()
+
+
+class _ExitedProcess:
+    """A subprocess double for a server that has already exited with `code`."""
+
+    def __init__(self, code):
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+    def wait(self, timeout=None):
+        return self.code
+
+
+class DesktopOpencodeTests(unittest.TestCase):
+    """A start that failed because PATH's `opencode` is the desktop app.
+
+    OUTPUT is the failure the desktop app produces in the sandboxed server,
+    captured from a real run: it wants a display, and the sandbox gives it none.
+    """
+
+    OUTPUT = (
+        "event loop: OS windowing error: failed to connect to Wayland (OS "
+        "windowing error: Wayland connect failed: no Wayland compositor socket "
+        "available) and X11 (OS windowing error: X11 XcbConn::connect failed: "
+        "xcb_connect failed (error 1))\n")
+
+    def test_recognises_the_desktop_app(self):
+        self.assertTrue(ocdash._looks_like_desktop_opencode(self.OUTPUT))
+
+    def test_an_unrelated_log_is_not_the_desktop_app(self):
+        for output in ("", None, "Error: could not resolve the policy\n",
+                       # One marker alone is not enough: the message names both
+                       # backends, and a stray mention should not match.
+                       "xcb_connect failed (error 1)\n",
+                       "the Wayland connect failed hint is in our docs\n"):
+            self.assertFalse(ocdash._looks_like_desktop_opencode(output),
+                             repr(output))
+
+    def test_the_error_names_the_cause_and_the_cli(self):
+        error = ocdash.start_failure_error(1, self.OUTPUT)
+        self.assertEqual(error, ocdash.desktop_opencode_error())
+        self.assertIn("desktop app", error)
+        self.assertIn("https://opencode.ai/v2/install", error)
+
+    def test_an_unrelated_exit_keeps_the_exit_code(self):
+        self.assertEqual(ocdash.start_failure_error(1, "Fence: policy error\n"),
+                         "server exited with code 1")
+
+    def _failed_run(self, log_text):
+        """A run whose server exited at once, with `log_text` in its log."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        logs = Path(tmp.name)
+        pid = "deadbeef0000"
+        (logs / f"{pid}.log").write_text(log_text)
+        run = ocdash.Run(_ExitedProcess(1), "pw")
+        with mock.patch.object(ocdash, "LOG_DIR", logs):
+            ocdash.Manager()._watch({"id": pid, "port": support.free_port()}, run)
+        return run
+
+    def test_the_failed_run_is_reported_as_the_desktop_app(self):
+        # The wiring, not just the decision: a run that dies immediately reads
+        # the project's own log before it names the failure.
+        run = self._failed_run(self.OUTPUT)
+        self.assertEqual(run.state, "failed")
+        self.assertEqual(run.error, ocdash.desktop_opencode_error())
+
+    def test_a_failed_run_with_an_unrelated_log_keeps_the_code(self):
+        self.assertEqual(self._failed_run("Fence: bad policy\n").error,
+                         "server exited with code 1")
+
+
+class DesktopOpencodeProbeTests(unittest.TestCase):
+    """The `--check` probe: `opencode --version` can name the desktop build before
+    a project is even opened, which the log signature above cannot."""
+
+    DESKTOP = "/usr/bin/opencode"
+    BANNER = "opencode-rune 2.7.0 (stable)"
+
+    def test_a_desktop_banner_warns_and_names_the_cli(self):
+        warning = ocdash.desktop_banner_warning(self.DESKTOP, self.BANNER)
+        self.assertIn(self.DESKTOP, warning)
+        self.assertIn(self.BANNER, warning)
+        self.assertIn("https://opencode.ai/v2/install", warning)
+
+    def test_a_banner_that_is_not_the_desktop_app_does_not_warn(self):
+        # The CLI's own banner, and anything unreadable: fail open, since a
+        # false warning would block nothing but would erode trust.
+        for banner in ("opencode v2.7.0", "", None, "2.7.0", "(stable)"):
+            self.assertIsNone(ocdash.desktop_banner_warning(self.DESKTOP, banner),
+                              repr(banner))
+
+    def test_the_probe_reads_a_real_banner(self):
+        # `--version` really is run as a subprocess; python is a stand-in that
+        # answers it.
+        banner = ocdash.opencode_version(sys.executable)
+        self.assertTrue(banner and banner.lower().startswith("python"),
+                        repr(banner))
+
+    def test_a_probe_that_cannot_run_returns_none(self):
+        self.assertIsNone(ocdash.opencode_version("/nonexistent/opencode"))
+        with mock.patch("ocdash.subprocess.run",
+                        side_effect=subprocess.TimeoutExpired("opencode", 5)):
+            self.assertIsNone(ocdash.opencode_version(self.DESKTOP))
 
 
 if __name__ == "__main__":

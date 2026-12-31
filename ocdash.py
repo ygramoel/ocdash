@@ -158,13 +158,27 @@ def _copy_hint(name, target):
             f"      cp {example} {target}")
 
 
+# The OpenCode CLI installers, named explicitly because https://opencode.ai/
+# offers the desktop download just as prominently. The desktop app is a different
+# program: its Linux packages install a command called `opencode` as well, but it
+# is a GUI and cannot serve inside the sandbox (see desktop_opencode_error).
+OPENCODE_CLI_INSTALLS = ("curl -fsSL https://opencode.ai/v2/install | bash",
+                         "npm install -g @opencode/cli")
+
+
+def _opencode_install_hint():
+    lines = ["install the OpenCode CLI (not the desktop app):"]
+    return "\n".join(lines + [f"      {command}"
+                              for command in OPENCODE_CLI_INSTALLS])
+
+
 # Where to get each sandbox binary. bubblewrap and socat are distribution
-# packages, so the hint uses whichever package manager this machine has; fence
-# and opencode come from their own project, so the hint is a URL (a command
-# like `curl ... | sh` is the thing most likely to go stale).
+# packages, so the hint uses whichever package manager this machine has; fence and
+# opencode come from their own project, so the hint names where to get them (a
+# command like `curl ... | sh` is the thing most likely to go stale).
 _UPSTREAM_INSTALL = {
     "fence": "https://github.com/fencesandbox/fence",
-    "opencode": "https://opencode.ai",
+    "opencode": _opencode_install_hint(),
 }
 _PACKAGE_NAME = {"bwrap": "bubblewrap", "socat": "socat"}
 _PACKAGE_MANAGERS = (
@@ -178,7 +192,7 @@ _PACKAGE_MANAGERS = (
 
 
 def _install_hint(binary):
-    """A one-line hint for a missing sandbox binary."""
+    """A hint for a missing sandbox binary (possibly several lines)."""
     if binary in _UPSTREAM_INSTALL:
         return _UPSTREAM_INSTALL[binary]
     package = _PACKAGE_NAME.get(binary, binary)
@@ -186,6 +200,93 @@ def _install_hint(binary):
         if shutil.which(manager):
             return f"install the '{package}' package  ({command.format(package)})"
     return f"install the '{package}' package with your distribution"
+
+
+# ----------------------------------------------------------- wrong opencode
+#
+# The OpenCode desktop app is a GUI: it opens a Wayland or X11 window, and the
+# sandbox deliberately provides no display (`bwrap --tmpfs /tmp` hides
+# /tmp/.X11-unix, and the example policy denies /run). When the `opencode` on
+# PATH is that program rather than the CLI, `opencode serve` dies while setting up
+# its event loop, and the dashboard would otherwise show only "server exited with
+# code 1". Since the desktop app's Linux packages install a command called
+# `opencode` as well, and its download is the prominent one on
+# https://opencode.ai/, that is an easy mistake to make and worth naming.
+#
+# The check is deliberately behavioural, not a guess at the binary's identity: a
+# name or a location does not tell the two apart (the curl, npm, Homebrew and
+# tarball installs live in four different places, and the desktop .deb shares
+# /usr/bin), and the windowing failure is the one signal that is unambiguous.
+DESKTOP_OPENCODE_MARKERS = ("OS windowing error", "Wayland connect failed",
+                            "xcb_connect failed")
+
+
+def _looks_like_desktop_opencode(output):
+    """True when `output` is a server log that shows the desktop app failing to
+    open a window instead of serving. The message names both backends, so more
+    than one marker has to match; a single stray mention is not enough."""
+    return sum(marker in (output or "")
+               for marker in DESKTOP_OPENCODE_MARKERS) > 1
+
+
+def desktop_opencode_error():
+    """The one-line error for a server that failed because PATH's `opencode` is
+    the desktop app. The dashboard shows it in a row, so keep it short: the cause,
+    and the one installer that needs no root (the log tail has the full error)."""
+    return ("PATH's opencode is the OpenCode desktop app; it needs a display, "
+            "which the sandbox does not provide. Install the CLI: "
+            + OPENCODE_CLI_INSTALLS[0])
+
+
+# The other end of the same problem: `--check` can catch it before a start. The
+# desktop app answers `--version` with `opencode-rune <version> (stable)` and the
+# CLI with `opencode v<version>`, so the banner tells them apart. It is a
+# heuristic and stays a warning: the probe spawns a process (so it runs in
+# `--check`, never on every start), and matching only the desktop build's own
+# name means a reworded banner costs the warning rather than blocking a setup
+# that works.
+DESKTOP_OPENCODE_BANNERS = ("rune",)
+
+
+def desktop_banner_warning(binary, banner):
+    """The `--check` warning for a `--version` banner that names the desktop
+    build, or None when it does not look like one."""
+    text = (banner or "").lower()
+    if not any(marker in text for marker in DESKTOP_OPENCODE_BANNERS):
+        return None
+    return ("the opencode in PATH is the desktop app, not the CLI, so no project "
+            "can start:\n"
+            f"    {binary}: {(banner or '').strip()}\n"
+            f"    opencode: {_install_hint('opencode')}")
+
+
+def opencode_version(binary, timeout=5):
+    """What `binary --version` prints, or None if it could not be read in time."""
+    try:
+        done = subprocess.run([binary, "--version"], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout.decode("utf-8", "replace").strip()
+
+
+def start_failure_error(code, output):
+    """The error for a server that exited before it became ready."""
+    if _looks_like_desktop_opencode(output):
+        return desktop_opencode_error()
+    return f"server exited with code {code}"
+
+
+def log_text(pid, limit=LOG_TAIL_BYTES):
+    """The tail of a project server's log, or "" when there is none."""
+    try:
+        with open(LOG_DIR / f"{pid}.log", "rb") as log:
+            log.seek(0, os.SEEK_END)
+            log.seek(max(0, log.tell() - limit))
+            return log.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
 
 
 def preflight(include_hints=False):
@@ -205,6 +306,13 @@ def preflight(include_hints=False):
     if not include_hints:
         return errors, warnings
 
+    # Most consequential first: a wrong `opencode` stops every project, before any
+    # config is even read.
+    binary = shutil.which("opencode")
+    if binary:
+        warning = desktop_banner_warning(binary, opencode_version(binary))
+        if warning:
+            warnings.append(warning)
     config_home = _xdg("XDG_CONFIG_HOME", ".config")
     if fence_config_path() is None:
         warnings.append("no Fence config, so a project has no shared policy;"
@@ -838,7 +946,11 @@ class Manager:
                 run.state = "stopped"
             else:
                 run.state = "failed"
-                run.error = run.error or f"server exited with code {code}"
+                # A server that dies at once says why in its log; the reason a
+                # new user hits is a wrong `opencode` (the desktop app), which is
+                # worth naming rather than reporting only the exit code.
+                run.error = run.error or start_failure_error(
+                    code, log_text(project["id"]))
         if run.project_lock is not None:
             run.project_lock.release()
 
@@ -1152,13 +1264,7 @@ class App:
 
     def log_tail(self, pid):
         self.find(pid)
-        try:
-            with open(LOG_DIR / f"{pid}.log", "rb") as log:
-                log.seek(0, os.SEEK_END)
-                log.seek(max(0, log.tell() - LOG_TAIL_BYTES))
-                return {"log": log.read().decode("utf-8", "replace")}
-        except OSError:
-            return {"log": ""}
+        return {"log": log_text(pid)}
 
     def policy(self, pid):
         project = self.find(pid)

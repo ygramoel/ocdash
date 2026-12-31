@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The missing-`opencode` hint now names the CLI's installers instead of
+  <https://opencode.ai>, which offers the desktop app just as prominently. The
+  desktop app's Linux packages install a command called `opencode` too, but it is
+  a GUI: it needs a display, which the sandbox deliberately does not provide, so
+  it cannot serve there.
+- When a project's server exits at once because the `opencode` in `PATH` is the
+  desktop app — the log shows it failing to open a Wayland/X11 window — the
+  dashboard reports that instead of only the exit code. The check is behavioural:
+  no path, name or version reliably tells the CLI and the desktop app apart.
+- `ocdash.py --check` also warns when the `opencode` in `PATH` answers
+  `--version` the way the desktop app does. The probe runs only in `--check`, and
+  it stays a warning rather than a gate: a reworded banner must not stop a setup
+  that works.
+
 ## [0.9.0] - 2026-12-30
 
 ### Added

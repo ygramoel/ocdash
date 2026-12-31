@@ -153,7 +153,9 @@ stored path points at the old location until you re-add it, so the entry shows
 - Linux with user namespaces enabled
 - [`bwrap`](https://github.com/containers/bubblewrap) and `socat`
 - [`fence`](https://github.com/fencesandbox/fence) (tested with 0.1.67)
-- [`opencode`](https://opencode.ai) 2.x
+- the [OpenCode](https://opencode.ai) **CLI** 2.x — not the desktop app, which is
+  a GUI and cannot serve inside the sandbox (see
+  [Troubleshooting](#troubleshooting))
 - Python 3.8+ (standard library only), including the `sqlite3` module. A Python
   built from source without the SQLite development files lacks it; see
   [Troubleshooting](#troubleshooting).
@@ -368,6 +370,15 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
   ports and do not interfere. Closing a surplus tab frees the connections, and
   the waiting tab recovers on its own.
 - **Start fails** — open **Log** in the dashboard; a Fence policy error appears there.
+- **Start fails with a Wayland/X11 windowing error** (`event loop: OS windowing
+  error: …`) — the `opencode` in `PATH` is the desktop app, not the CLI. The
+  sandbox has no display (deliberately, see
+  [design notes](docs/design-notes.md)), so a GUI cannot run in it. Install the
+  CLI (`curl -fsSL https://opencode.ai/v2/install | bash`, or
+  `npm install -g @opencode/cli`), then check that `command -v opencode` resolves
+  to it: the desktop package installs a command called `opencode` too — in
+  `/usr/bin` on Debian, Ubuntu and Mint — so PATH order decides which one wins.
+  (`ocdash.py --check` reports the desktop app before you open a project.)
 - **`octui.py` says it needs a terminal** — run it from an interactive shell,
   not from a script or a tool that captures output.
 - **The TUI starts but exits at once, or its commands fail** — the project's

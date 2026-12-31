@@ -43,6 +43,15 @@ serve it, and future extensions should keep them true.
   fails on its own. (An earlier draft checked the provider's key environment
   variable, but OpenCode reads more config locations than ocdash documents and
   can fall back to a default model, so that check was unreliable and dropped.)
+- **A wrong OpenCode is named, not guessed at.** OpenCode's desktop app and CLI
+  are different programs, but the download page leads with the desktop app, and
+  its Linux packages also install a command called `opencode`. Their name and
+  typical location collide, so nothing about the file itself separates them; two
+  cheap signals do. `opencode --version` answers `opencode-rune …` for the desktop
+  app and `opencode v…` for the CLI, and only the CLI can serve without a display.
+  `--check` uses the first — a warning, and only there, since it spawns a process
+  and a reworded banner must not block a setup that works — and a start that dies
+  opening a window is reported as the desktop app rather than as a bare exit code.
 - **The bundled `examples/` are the recommended starting point**, not
   `fence config init`: Fence's starter is plain JSON without comments and omits
   what our example needs (for instance `"runtimeExecPolicy": "argv"`, which is
