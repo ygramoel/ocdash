@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that no provider *of your own* is set up, and that OpenCode's free models still
   work. The design notes now record that as measured — a session can run with no
   provider configured — which is why that check was never a gate. The example
-  policy says which domains that fallback needs.
+  policy says which domains that fallback needs, and the README's requirements do
+  too.
 
 ## [0.9.0] - 2026-12-30
 
