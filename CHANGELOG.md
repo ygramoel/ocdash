@@ -14,14 +14,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   desktop app's Linux packages install a command called `opencode` too, but it is
   a GUI: it needs a display, which the sandbox deliberately does not provide, so
   it cannot serve there.
-- When a project's server exits at once because the `opencode` in `PATH` is the
-  desktop app — the log shows it failing to open a Wayland/X11 window — the
-  dashboard reports that instead of only the exit code. The check is behavioural:
-  no path, name or version reliably tells the CLI and the desktop app apart.
-- `ocdash.py --check` also warns when the `opencode` in `PATH` answers
-  `--version` the way the desktop app does. The probe runs only in `--check`, and
-  it stays a warning rather than a gate: a reworded banner must not stop a setup
-  that works.
+- A wrong `opencode` is now named instead of showing only an exit code, and as
+  early as it can be acted on: `ocdash.py --check` warns at start-up, and **Open**
+  refuses in the dashboard row rather than opening a tab that fails. Both read
+  `opencode --version`, which separates the two builds (`opencode-rune …` versus
+  `opencode v…`); neither runs on a plain start, because the probe spawns a
+  process. Should a start get that far and die, its log is read for the Wayland/X11
+  windowing failure and reported as the desktop app.
 
 ## [0.9.0] - 2026-12-30
 

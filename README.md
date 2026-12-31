@@ -370,15 +370,15 @@ Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
   ports and do not interfere. Closing a surplus tab frees the connections, and
   the waiting tab recovers on its own.
 - **Start fails** — open **Log** in the dashboard; a Fence policy error appears there.
-- **Start fails with a Wayland/X11 windowing error** (`event loop: OS windowing
-  error: …`) — the `opencode` in `PATH` is the desktop app, not the CLI. The
-  sandbox has no display (deliberately, see
-  [design notes](docs/design-notes.md)), so a GUI cannot run in it. Install the
-  CLI (`curl -fsSL https://opencode.ai/v2/install | bash`, or
-  `npm install -g @opencode/cli`), then check that `command -v opencode` resolves
-  to it: the desktop package installs a command called `opencode` too — in
-  `/usr/bin` on Debian, Ubuntu and Mint — so PATH order decides which one wins.
-  (`ocdash.py --check` reports the desktop app before you open a project.)
+- **`Cannot open: … the OpenCode desktop app`**, or a start that fails with a
+  Wayland/X11 windowing error (`event loop: OS windowing error: …`) — the
+  `opencode` in `PATH` is the desktop app, not the CLI. The sandbox has no display
+  (deliberately, see [design notes](docs/design-notes.md)), so a GUI cannot run in
+  it. Open refuses this before opening a tab, and `ocdash.py --check` warns at
+  start-up. Install the CLI (`curl -fsSL https://opencode.ai/v2/install | bash`,
+  or `npm install -g @opencode/cli`), then check that `command -v opencode`
+  resolves to it: the desktop package installs a command called `opencode` too —
+  in `/usr/bin` on Debian, Ubuntu and Mint — so PATH order decides which one wins.
 - **`octui.py` says it needs a terminal** — run it from an interactive shell,
   not from a script or a tool that captures output.
 - **The TUI starts but exits at once, or its commands fail** — the project's

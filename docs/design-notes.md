@@ -35,10 +35,12 @@ serve it, and future extensions should keep them true.
 - **Opening a project is checked before the tab opens.** A project that would
   fail to start is refused in the dashboard row instead of opening a tab that
   shows an opaque error after up to 30 s. What is refused: a missing binary, a
-  Fence policy that does not resolve, and one that does not let the agent write
-  the project — OpenCode keeps its database under the project, so a read-only
-  project cannot run. `ocweb.py` and `octui.py` run the same gate, since they
-  start on one project. A provider that is not set up is deliberately **not**
+  wrong `opencode` (the desktop app, below), a Fence policy that does not resolve,
+  and one that does not let the agent write the project — OpenCode keeps its
+  database under the project, so a read-only project cannot run. `ocweb.py` and
+  `octui.py` run the readiness part of the same gate, since they start on one
+  project; a wrong `opencode` reaches them as OpenCode's own windowing error in
+  the terminal. A provider that is not set up is deliberately **not**
   gated: the server still starts and shows transcripts, and a model request
   fails on its own. (An earlier draft checked the provider's key environment
   variable, but OpenCode reads more config locations than ocdash documents and
@@ -49,9 +51,10 @@ serve it, and future extensions should keep them true.
   typical location collide, so nothing about the file itself separates them; two
   cheap signals do. `opencode --version` answers `opencode-rune …` for the desktop
   app and `opencode v…` for the CLI, and only the CLI can serve without a display.
-  `--check` uses the first — a warning, and only there, since it spawns a process
-  and a reworded banner must not block a setup that works — and a start that dies
-  opening a window is reported as the desktop app rather than as a bare exit code.
+  The banner is read where it can still be acted on — in `--check`, and before a
+  project's tab opens — and never on a plain start, since it spawns a process. A
+  start that gets that far and dies opening a window is reported as the desktop
+  app rather than as a bare exit code.
 - **The bundled `examples/` are the recommended starting point**, not
   `fence config init`: Fence's starter is plain JSON without comments and omits
   what our example needs (for instance `"runtimeExecPolicy": "argv"`, which is

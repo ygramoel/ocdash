@@ -306,6 +306,19 @@ class AppTests(CaseWithConfig):
             result = self.app.open_check(pid)
         self.assertTrue(result["ok"], result["problems"])
 
+    def test_open_check_refuses_the_desktop_app_before_opening_a_tab(self):
+        directory = self.make_dir("proj")
+        pid = self.app.add_project(str(directory))["id"]
+        env = support.stub_path_env()
+        env["XDG_CONFIG_HOME"] = str(self.config_dir)
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch("ocdash.opencode_version",
+                           return_value="opencode-rune 2.7.0 (stable)"):
+            result = self.app.open_check(pid)
+        self.assertFalse(result["ok"])
+        # The same words a failed start would have used, so the two paths agree.
+        self.assertIn(ocdash.desktop_opencode_error(), result["problems"])
+
     def test_open_check_refuses_without_write_access(self):
         directory = self.make_dir("proj")
         pid = self.app.add_project(str(directory))["id"]
@@ -1160,7 +1173,9 @@ class DesktopOpencodeTests(unittest.TestCase):
         error = ocdash.start_failure_error(1, self.OUTPUT)
         self.assertEqual(error, ocdash.desktop_opencode_error())
         self.assertIn("desktop app", error)
+        # The same two installers the missing-`opencode` hint offers.
         self.assertIn("https://opencode.ai/v2/install", error)
+        self.assertIn("npm install -g @opencode/cli", error)
 
     def test_an_unrelated_exit_keeps_the_exit_code(self):
         self.assertEqual(ocdash.start_failure_error(1, "Fence: policy error\n"),
@@ -1203,12 +1218,29 @@ class DesktopOpencodeProbeTests(unittest.TestCase):
         self.assertIn(self.BANNER, warning)
         self.assertIn("https://opencode.ai/v2/install", warning)
 
-    def test_a_banner_that_is_not_the_desktop_app_does_not_warn(self):
-        # The CLI's own banner, and anything unreadable: fail open, since a
-        # false warning would block nothing but would erode trust.
+    def test_a_banner_that_is_not_the_desktop_app_is_not_recognised(self):
+        # The CLI's own banner, and anything unreadable: fail open, since a false
+        # report would block nothing but would erode trust.
         for banner in ("opencode v2.7.0", "", None, "2.7.0", "(stable)"):
-            self.assertIsNone(ocdash.desktop_banner_warning(self.DESKTOP, banner),
-                              repr(banner))
+            self.assertFalse(ocdash._is_desktop_opencode_banner(banner),
+                             repr(banner))
+        self.assertTrue(ocdash._is_desktop_opencode_banner(self.BANNER))
+
+    def test_the_path_probe_reports_only_the_desktop_build(self):
+        with mock.patch("ocdash.shutil.which", return_value=self.DESKTOP), \
+                mock.patch("ocdash.opencode_version", return_value=self.BANNER):
+            self.assertEqual(ocdash.desktop_opencode_on_path(),
+                             (self.DESKTOP, self.BANNER))
+        with mock.patch("ocdash.shutil.which", return_value=self.DESKTOP), \
+                mock.patch("ocdash.opencode_version",
+                           return_value="opencode v2.7.0"):
+            self.assertIsNone(ocdash.desktop_opencode_on_path())
+
+    def test_no_probe_when_opencode_is_not_installed(self):
+        with mock.patch("ocdash.shutil.which", return_value=None), \
+                mock.patch("ocdash.opencode_version") as probe:
+            self.assertIsNone(ocdash.desktop_opencode_on_path())
+        probe.assert_not_called()
 
     def test_the_probe_reads_a_real_banner(self):
         # `--version` really is run as a subprocess; python is a stand-in that

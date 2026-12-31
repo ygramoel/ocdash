@@ -231,33 +231,28 @@ def _looks_like_desktop_opencode(output):
 
 def desktop_opencode_error():
     """The one-line error for a server that failed because PATH's `opencode` is
-    the desktop app. The dashboard shows it in a row, so keep it short: the cause,
-    and the one installer that needs no root (the log tail has the full error)."""
+    the desktop app. The dashboard shows it in a `textContent` row, which cannot
+    lay out a list, so both installers go on one line — the same two the hint for
+    a missing `opencode` offers."""
     return ("PATH's opencode is the OpenCode desktop app; it needs a display, "
-            "which the sandbox does not provide. Install the CLI: "
-            + OPENCODE_CLI_INSTALLS[0])
+            "which the sandbox does not provide. Install the CLI instead: "
+            + " or ".join(OPENCODE_CLI_INSTALLS))
 
 
-# The other end of the same problem: `--check` can catch it before a start. The
-# desktop app answers `--version` with `opencode-rune <version> (stable)` and the
-# CLI with `opencode v<version>`, so the banner tells them apart. It is a
-# heuristic and stays a warning: the probe spawns a process (so it runs in
-# `--check`, never on every start), and matching only the desktop build's own
-# name means a reworded banner costs the warning rather than blocking a setup
-# that works.
+# The other end of the same problem: catch it before a start fails. The desktop
+# app answers `--version` with `opencode-rune <version> (stable)` and the CLI with
+# `opencode v<version>`, so the banner tells them apart. That is a heuristic and
+# it stays advisory: matching only the desktop build's own name means a reworded
+# banner costs the report rather than blocking a setup that works. Since it spawns
+# a process, only the two places that can act on it ask — `--check`, and the check
+# before a project's tab opens — never a plain start.
 DESKTOP_OPENCODE_BANNERS = ("rune",)
 
 
-def desktop_banner_warning(binary, banner):
-    """The `--check` warning for a `--version` banner that names the desktop
-    build, or None when it does not look like one."""
+def _is_desktop_opencode_banner(banner):
+    """True when a `--version` banner names the desktop build."""
     text = (banner or "").lower()
-    if not any(marker in text for marker in DESKTOP_OPENCODE_BANNERS):
-        return None
-    return ("the opencode in PATH is the desktop app, not the CLI, so no project "
-            "can start:\n"
-            f"    {binary}: {(banner or '').strip()}\n"
-            f"    opencode: {_install_hint('opencode')}")
+    return any(marker in text for marker in DESKTOP_OPENCODE_BANNERS)
 
 
 def opencode_version(binary, timeout=5):
@@ -269,6 +264,26 @@ def opencode_version(binary, timeout=5):
     except (OSError, subprocess.SubprocessError):
         return None
     return done.stdout.decode("utf-8", "replace").strip()
+
+
+def desktop_opencode_on_path():
+    """`(binary, banner)` for the `opencode` on PATH when its `--version` banner
+    names the desktop build, else None. Spawns one process, so the caller decides
+    when that is worth it."""
+    binary = shutil.which("opencode")
+    if not binary:
+        return None
+    banner = opencode_version(binary)
+    return (binary, banner) if _is_desktop_opencode_banner(banner) else None
+
+
+def desktop_banner_warning(binary, banner):
+    """The `--check` warning for a `--version` banner that names the desktop
+    build: what PATH resolves to, and what to install instead."""
+    return ("the opencode in PATH is the desktop app, not the CLI, so no project "
+            "can start:\n"
+            f"    {binary}: {(banner or '').strip()}\n"
+            f"    opencode: {_install_hint('opencode')}")
 
 
 def start_failure_error(code, output):
@@ -308,11 +323,9 @@ def preflight(include_hints=False):
 
     # Most consequential first: a wrong `opencode` stops every project, before any
     # config is even read.
-    binary = shutil.which("opencode")
-    if binary:
-        warning = desktop_banner_warning(binary, opencode_version(binary))
-        if warning:
-            warnings.append(warning)
+    found = desktop_opencode_on_path()
+    if found:
+        warnings.append(desktop_banner_warning(*found))
     config_home = _xdg("XDG_CONFIG_HOME", ".config")
     if fence_config_path() is None:
         warnings.append("no Fence config, so a project has no shared policy;"
@@ -1363,6 +1376,12 @@ class App:
         problems = [f"{binary} not found in PATH"
                     for binary in occommon.SANDBOX_BINARIES
                     if not shutil.which(binary)]
+        # The binary is there, but it may be the wrong one: the desktop app also
+        # answers to `opencode` and cannot serve without a display, so the open
+        # would fail at once. Say it in the row, in the words the failed start
+        # would have used, instead of opening a tab that shows the error.
+        if desktop_opencode_on_path():
+            problems.append(desktop_opencode_error())
         if not path.is_dir():
             problems.append(f"the project directory no longer exists: {path}")
         if not problems:
