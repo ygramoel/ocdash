@@ -219,6 +219,11 @@ do for you: the sandbox lets it read `~/.config/opencode`, never write it (that
 rule keeps an agent from changing how it reaches the network). So ask it to work
 out what your provider block should say, and make the edit yourself.
 
+`opencode auth login` is the other way to connect a provider, but run it
+**inside** the project — the TUI's `/connect` — not on the host: OpenCode keeps
+logins in its data directory, which ocdash points into the project, so a
+host-side login is invisible to a project's agent.
+
 For a single project from the shell:
 
 ```sh

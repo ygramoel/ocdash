@@ -162,6 +162,16 @@ denying other projects, one project's agent cannot read another project's
 sessions. This also removes the shared session database that a browser would
 otherwise use to show other projects' history.
 
+Credentials follow the data directory: OpenCode reads provider logins from
+`$XDG_DATA_HOME/opencode/auth.json`, so a sandboxed server uses the project's own
+file. Two consequences, both measured: `opencode auth login` **on the host** is
+invisible to a project's agent (it writes to `~/.local/share/opencode/auth.json`,
+and the sandbox does not mount `~/.local/share` at all), while the documented
+route — the provider block in `~/.config/opencode` plus the key in the
+environment — reaches it, and `opencode auth list` inside the project shows that
+key as an `environment` credential. Per-project logins belong inside the sandbox,
+where the file is both writable and read by the server.
+
 ### One instance per project (the lock)
 
 Two OpenCode servers opening the same project storage at once — the TUI via
@@ -437,10 +447,10 @@ build, so it was deferred.
   X11 is a documented escape), the session D-Bus for portals, `/dev/dri` and
   likely `--no-sandbox` for Chromium, which weakens the containment.
 - Optional single-project frontend mode (see above).
-- Confirm whether `opencode auth login` on the host is of any use to a sandboxed
-  server, or whether to keep naming only the provider-in-config route: ocdash
-  redirects OpenCode's data directory into the project, so credentials written
-  outside the sandbox may not be the ones the server reads.
+- Verify `opencode auth login` **inside** a project (the TUI's `/connect`) end to
+  end. The storage path says it should work — credentials live under
+  `$XDG_DATA_HOME/opencode/auth.json`, which ocdash points into the project — but
+  a login may want a browser or a terminal the sandbox does not give it.
 - Hide the provider key from the agent (a local credential proxy).
 - Optional systemd user unit to start the dashboard at login.
 - Optional local reverse proxy giving each project a stable hostname, so a

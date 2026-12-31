@@ -26,9 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   config into place the way the missing-Fence hint already did. Adding a provider
   is an edit on the host, and the hint now says so — the sandbox lets the agent
   read that config, never write it — instead of suggesting `opencode auth login`,
-  whose credentials may not reach a server whose data directory ocdash redirects
-  into the project (an open item). The design notes record the free-model run as
-  measured, and the example policy and the README say which domains it needs.
+  which on the host writes to `~/.local/share/opencode/auth.json`: ocdash points
+  OpenCode's data directory into the project, and the sandbox does not mount
+  `~/.local/share` at all, so a host-side login never reaches a project's agent.
+  The design notes record the free-model run as measured, and the example policy
+  and the README say which domains it needs.
 
 ## [0.9.0] - 2026-12-30
 
