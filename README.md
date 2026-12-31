@@ -159,10 +159,11 @@ stored path points at the old location until you re-add it, so the entry shows
 - Python 3.8+ (standard library only), including the `sqlite3` module. A Python
   built from source without the SQLite development files lacks it; see
   [Troubleshooting](#troubleshooting).
-- A Fence policy that denies by default, and an OpenCode config with a provider.
-  For the terminal interface the policy must also set `"allowPty": true` and
-  allow reading the OpenCode install (`~/.opencode`, `~/.config/opencode`) — the
-  example policy below does both.
+- A Fence policy that denies by default, and an OpenCode config with a provider
+  (without one, OpenCode's free models still work, so this is a recommendation
+  rather than a requirement). For the terminal interface the policy must also set
+  `"allowPty": true` and allow reading the OpenCode install (`~/.opencode`,
+  `~/.config/opencode`) — the example policy below does both.
 
 ## Install
 

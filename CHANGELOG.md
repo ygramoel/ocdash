@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `opencode v…`); neither runs on a plain start, because the probe spawns a
   process. Should a start get that far and die, its log is read for the Wayland/X11
   windowing failure and reported as the desktop app.
+- The "no OpenCode config" hint no longer reads as though nothing can run: it says
+  that no provider *of your own* is set up, and that OpenCode's free models still
+  work. The design notes now record that as measured — a session can run with no
+  provider configured — which is why that check was never a gate.
 
 ## [0.9.0] - 2026-12-30
 

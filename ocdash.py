@@ -332,9 +332,11 @@ def preflight(include_hints=False):
                         "\n" + _copy_hint("fence.jsonc",
                                           config_home / "fence" / "fence.jsonc"))
     if opencode_config_path() is None:
-        warnings.append("no OpenCode config, so no model provider is set up;"
-                        "\n    start from examples/opencode.jsonc, or run\n"
-                        "      opencode auth login")
+        warnings.append(
+            "no OpenCode config, so no model provider of your own is set up;"
+            "\n    OpenCode's free models still work. To set up yours:"
+            "\n    start from examples/opencode.jsonc, or run"
+            "\n      opencode auth login")
     for root in missing_roots():
         warnings.append(f"configured root does not exist: {root}")
     return errors, warnings

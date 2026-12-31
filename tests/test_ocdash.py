@@ -1078,6 +1078,9 @@ class PreflightTests(unittest.TestCase):
         text = "\n".join(warnings)
         self.assertIn("no Fence config", text)
         self.assertIn("no OpenCode config", text)
+        # A missing provider is not fatal: OpenCode's free models still work, and
+        # the hint has to say so rather than imply nothing can run.
+        self.assertIn("free models", text)
 
     def test_check_hints_report_a_missing_root(self):
         (self.config_home / "ocweb").mkdir()

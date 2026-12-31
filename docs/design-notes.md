@@ -41,10 +41,11 @@ serve it, and future extensions should keep them true.
   `octui.py` run the readiness part of the same gate, since they start on one
   project; a wrong `opencode` reaches them as OpenCode's own windowing error in
   the terminal. A provider that is not set up is deliberately **not**
-  gated: the server still starts and shows transcripts, and a model request
-  fails on its own. (An earlier draft checked the provider's key environment
-  variable, but OpenCode reads more config locations than ocdash documents and
-  can fall back to a default model, so that check was unreliable and dropped.)
+  gated: the server still starts and shows transcripts, and OpenCode's free
+  models can be selected and used with no provider configured at all. (An
+  earlier draft checked the provider's key environment variable, but OpenCode
+  reads more config locations than ocdash documents and falls back to a free
+  model, so that check was unreliable and dropped.)
 - **A wrong OpenCode is named, not guessed at.** OpenCode's desktop app and CLI
   are different programs, but the download page leads with the desktop app, and
   its Linux packages also install a command called `opencode`. Their name and
