@@ -156,7 +156,12 @@
       "api.melious.ai",
       "melious.ai",
 
-      // OpenCode model registry / docs
+      // OpenCode's own endpoints. models.dev supplies the provider and model
+      // catalog; opencode.ai is where OpenCode's *free* models come from -- the
+      // ones that answer when no provider is configured (see the README). Fence
+      // denies every domain that is not listed here, so removing opencode.ai
+      // removes that fallback: a project with no provider of its own then has no
+      // model to run at all.
       "opencode.ai",
       "api.opencode.ai",
       "models.dev",
