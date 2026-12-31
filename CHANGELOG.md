@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `opencode v…`); neither runs on a plain start, because the probe spawns a
   process. Should a start get that far and die, its log is read for the Wayland/X11
   windowing failure and reported as the desktop app.
+- The README no longer tells you to put your provider key inline in
+  `~/.profile`, which is world-readable by default: it shows a mode-600 file that
+  your shell sources, the `stat` check that catches a `755` home directory, and
+  the narrower alternative of a wrapper that fetches the key from a keyring or
+  `pass` for the dashboard only.
 - The "no OpenCode config" hint no longer reads as though nothing can run: it
   presents OpenCode's free models as a fine way to start, and copies the example
   config into place the way the missing-Fence hint already did. Adding a provider

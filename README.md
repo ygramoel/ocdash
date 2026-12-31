@@ -209,8 +209,26 @@ so a first project can run straight away.
    ([`examples/fence.jsonc`](examples/fence.jsonc)). The important part is
    `"runtimeExecPolicy": "argv"`, which makes command rules reach the commands an
    agent runs indirectly.
-2. Your provider key in the environment, e.g. `export MELIOUS_API_KEY=…` in your
-   shell profile.
+2. Your provider key in the environment, e.g. `MELIOUS_API_KEY`. Keep it in a
+   file only you can read and let your shell source that — do not write the
+   `export` inline, because `~/.profile` is world-readable by default:
+
+   ```sh
+   umask 077
+   install -d -m 700 ~/.config/ocdash
+   printf 'export MELIOUS_API_KEY=%s\n' 'your-key' > ~/.config/ocdash/env
+
+   # then, in ~/.profile (your shell reads this file; ocdash never does):
+   [ -r "$HOME/.config/ocdash/env" ] && . "$HOME/.config/ocdash/env"
+   ```
+
+   Check the whole chain with `stat -c '%a %n' ~ ~/.profile ~/.config/ocdash/env`,
+   and `chmod 700 ~` if your home is `755`: that lets other users read anything
+   world-readable in it. Mode 600 stops *other users*, not your own processes —
+   every child of the shell inherits the key, the agent included. For the
+   narrower version, have a wrapper fetch the key from a keyring (`secret-tool`)
+   or `pass`, export it, and `exec ocdash.py "$@"`; then no secret sits in your
+   profile at all.
 3. An OpenCode provider in `~/.config/opencode/opencode.jsonc`
    ([`examples/opencode.jsonc`](examples/opencode.jsonc)).
 
