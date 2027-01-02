@@ -96,7 +96,54 @@ def load_session(con, session_id):
     messages = con.execute(
         "select id, type, seq, data from session_message "
         "where session_id = ? order by seq", (session_id,))
-    return dict(session), [dict(m) for m in messages]
+    messages = [dict(m) for m in messages]
+    attach_part_rows(con, session_id, messages)
+    return dict(session), messages
+
+
+def _table_exists(con, name):
+    return con.execute(
+        "select 1 from sqlite_master where type = 'table' and name = ?",
+        (name,)).fetchone() is not None
+
+
+def attach_part_rows(con, session_id, messages):
+    """Give each assistant message its parts from `session_part` when it has
+    none inline.
+
+    OpenCode's experimental `part_rows` (the `20261029002625_session_part`
+    migration) writes every assistant part as its own row and leaves the
+    message's `content` empty. The row's `type` and `call_id` mirror the part's
+    own `type` (and a tool's `id`); `data` is the part object as it used to sit
+    inline, so it is handed to `build_turns` unchanged. Older databases have no
+    `session_part` table at all, which just means every part is inline."""
+    if not _table_exists(con, "session_part"):
+        return
+    rows = con.execute(
+        "select message_id, type, call_id, data from session_part "
+        "where session_id = ? order by message_id, ordinal", (session_id,))
+    by_message = {}
+    for row in rows:
+        try:
+            part = json.loads(row["data"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(part, dict):
+            continue
+        part.setdefault("type", row["type"])
+        if part.get("type") == "tool":
+            part.setdefault("id", row["call_id"])
+        by_message.setdefault(row["message_id"], []).append(part)
+    for message in messages:
+        if message["type"] != "assistant" or not by_message.get(message["id"]):
+            continue
+        try:
+            data = json.loads(message["data"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("content"):
+            continue
+        message["parts"] = by_message[message["id"]]
 
 
 def list_sessions_for(project):
@@ -187,7 +234,9 @@ def build_turns(messages, include_reasoning, include_tools, tool_output):
         if mtype == "assistant":
             if current is None:
                 new_turn()
-            for part in data.get("content", []):
+            # `content` is the inline parts; only when it is empty does the
+            # part-rows fallback apply (see attach_part_rows).
+            for part in data.get("content") or msg.get("parts") or []:
                 ptype = part.get("type")
                 if ptype == "text":
                     text = part.get("text", "")

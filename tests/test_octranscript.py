@@ -59,6 +59,42 @@ def write_session_db(project, session_id="ses_test000000000000000000",
     return session_id
 
 
+def write_part_rows_session_db(project, session_id="ses_parts00000000000000000"):
+    """Like `write_session_db`, but with OpenCode's experimental `part_rows`:
+    the assistant's parts are their own `session_part` rows and the message's
+    own `content` is empty (the shape a real 2026-10 database has)."""
+    write_session_db(project, session_id=session_id)
+    db = Path(project) / ".opencode-local" / "data" / "opencode" / "opencode.db"
+    con = sqlite3.connect(db)
+    con.execute(
+        """
+        create table session_part (
+            message_id text not null, session_id text not null,
+            ordinal integer not null, type text not null, call_id text,
+            time_created integer not null, time_updated integer not null,
+            data text not null, primary key (message_id, ordinal));
+        """)
+    con.execute("update session_message set data = ? where id = 'm2'",
+                (json.dumps({"content": []}),))
+    parts = [
+        (0, "reasoning", None,
+         {"type": "reasoning", "text": "thinking out loud"}),
+        (1, "text", None,
+         {"type": "text", "text": "## Answer\n\nSome **bold** text."}),
+        (2, "tool", "call_1",
+         {"type": "tool", "id": "call_1", "name": "read",
+          "state": {"status": "completed", "input": {"path": "/x"},
+                    "content": [{"type": "text", "text": "file body"}]}}),
+    ]
+    for ordinal, ptype, call_id, data in parts:
+        con.execute("insert into session_part values (?,?,?,?,?,?,?,?)",
+                    ("m2", session_id, ordinal, ptype, call_id, 0, 0,
+                     json.dumps(data)))
+    con.commit()
+    con.close()
+    return session_id
+
+
 class RenderTests(unittest.TestCase):
     def test_markdown_subset(self):
         html = octranscript.markdown_to_html(
@@ -169,6 +205,49 @@ class TurnTests(unittest.TestCase):
         self.assertIn("<strong>bold</strong>", html)
         self.assertNotIn('class="tool"', html)
         self.assertIn("Test session", html)
+
+
+class PartRowsTests(unittest.TestCase):
+    """OpenCode's `part_rows` stores assistant parts as their own
+    `session_part` rows and leaves `content` inline-empty; the transcript must
+    still show the reply, not only the question."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.project = Path(self.tmp.name)
+        self.sid = write_part_rows_session_db(self.project)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _kinds(self, **options):
+        _, messages = octranscript.read_session(self.project, self.sid)
+        turns = octranscript.build_turns(messages, **options)
+        return [item for turn in turns for item in turn["items"]]
+
+    def test_the_reply_is_read_from_session_part(self):
+        items = self._kinds(include_reasoning=False, include_tools=False,
+                            tool_output=1000)
+        texts = [item["text"] for item in items if item["kind"] == "text"]
+        self.assertTrue(any("## Answer" in text for text in texts), texts)
+        self.assertFalse(any(item["kind"] == "reasoning" for item in items))
+
+    def test_tool_parts_come_from_the_rows_too(self):
+        items = self._kinds(include_reasoning=False, include_tools=True,
+                            tool_output=1000)
+        tools = [item for item in items if item["kind"] == "tool"]
+        self.assertEqual([t["name"] for t in tools], ["read"])
+        self.assertEqual(tools[0]["output"], "file body")
+
+    def test_a_database_without_session_part_still_reads(self):
+        project = Path(self.tmp.name) / "older"
+        project.mkdir()
+        sid = write_session_db(project)
+        _, messages = octranscript.read_session(project, sid)
+        turns = octranscript.build_turns(messages, include_reasoning=False,
+                                         include_tools=False, tool_output=1000)
+        texts = [i["text"] for t in turns for i in t["items"] if i["kind"] == "text"]
+        self.assertTrue(any("Answer" in t for t in texts), texts)
 
 
 class PdfConverterTests(unittest.TestCase):

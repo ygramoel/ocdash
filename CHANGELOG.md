@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   writes no file. Discarding stderr left a bare "produced no output file", which
   said nothing about *why* — the one thing a browser that exits 0 without
   printing can still tell you.
+- Session transcripts show the assistant's replies again on a project whose
+  database uses OpenCode's experimental `part_rows` layout
+  (`20261029002625_session_part`): the parts are their own `session_part` rows
+  and the message's `content` is empty, so both the dashboard's **View**/PDF and
+  `octranscript.py` rendered only the questions. The reader now falls back to
+  the rows, and still reads a database without that table.
 
 ## [0.9.0] - 2026-12-30
 
