@@ -131,7 +131,7 @@ def main():
     password = secrets.token_hex(24)
     env = occommon.sandbox_env(private, password)
     try:
-        settings, snapshot, resolved = occommon.prepare_project(project)
+        settings, snapshot, resolved, warning = occommon.prepare_project(project)
     except OcError as exc:
         lock.release()
         parser.error(str(exc))
@@ -139,6 +139,8 @@ def main():
     if problems:
         lock.release()
         parser.error("; ".join(problems))
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr, flush=True)
     cmd = occommon.server_command(port, settings, lock.sandbox_fd(),
                                   expose=[snapshot])
     base_url = f"http://127.0.0.1:{port}"

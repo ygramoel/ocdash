@@ -81,7 +81,7 @@ real sandbox run, not the resolver.
 | Generated effective policy | `~/.config/ocdash/projects/<uuid>/fence.jsonc` | ocdash | no | no |
 | Shared domains (opt-in) | `<project>/.ocdash/shared-domains.jsonc` | you | **yes** | no (`denyWrite`) |
 | Derived OpenCode permissions | `<project>/opencode.json` | ocdash | no (gitignored) | no (`denyWrite`) |
-| Resolved snapshot (advisory) | `<project>/.opencode-local/enforced-policy.md` | ocdash | no | yes (harmless) |
+| Resolved snapshot (advisory) | `~/.config/ocdash/projects/<uuid>/enforced-policy.md` | ocdash | no | no (exposed read-only) |
 
 The OpenCode file stays project-side because the derivation depends on the
 *measured* "a project rule wins over the global `* deny`" behaviour (OpenCode
@@ -233,10 +233,10 @@ occommon.sync_identity(project, host)          # copy/move detection (above)
 doc = occommon.compose_fence_policy(project, host, occommon.read_share_flag(host))
 settings = occommon.write_fence_settings(host, doc)
 resolved = occommon.resolved_policy(settings)  # `fence config show --settings`
-occommon.write_enforced_summary(project, resolved)
-occommon.write_opencode_policy(project, doc,
-                               instructions=[".opencode-local/enforced-policy.md"])
-cmd = occommon.server_command(port, settings, lock.sandbox_fd())
+occommon.write_enforced_summary(host, resolved)
+occommon.write_opencode_policy(project, doc, instructions=[str(snapshot)])
+cmd = occommon.server_command(port, settings, lock.sandbox_fd(),
+                              expose=[snapshot])
 ```
 
 `read_policy` / `write_policy` / `apply_policy` / `update_policy` /
@@ -256,16 +256,37 @@ The generated `opencode.json` gains an `instructions` entry:
 {
   "$schema": "https://opencode.ai/config.json",
   "permissions": [ /* external_directory / edit / webfetch, derived as today */ ],
-  "instructions": [".opencode-local/enforced-policy.md"]
+  "instructions": ["/home/you/.config/ocdash/projects/<uuid>/enforced-policy.md"]
 }
 ```
 
-`instructions` entries combine from every config document, and a relative path
-resolves from the workspace up, so this loads at session start with no change to
-the user's `AGENTS.md`. The snapshot is built from the **resolved** policy
-(`fence config show --settings`), not the deltas, so the agent sees what is
-actually enforced — including the base's `denyRead`, defaults and command denies
-that the input files do not show.
+`instructions` entries combine from every config document. The snapshot is built
+from the **resolved** policy (`fence config show --settings`), not the deltas, so
+the agent sees what is actually enforced — including the base's `denyRead`,
+defaults and command denies that the input files do not show.
+
+A list of rules is not the same as the rules' *meaning*, which the first version
+of the snapshot learned the hard way: asked what it knew, an agent could list
+every entry and still not say whether reads were denied by default, what a
+blocked action looked like, or whether it could use `/tmp`. So the snapshot also
+states, from the resolved policy:
+
+- the polarity — `defaultDenyRead` makes the Read list the whole allowlist, and
+  its absence means the filesystem is mounted read-only instead, with only
+  `denyRead` hidden;
+- the read-only system and tooling paths Fence adds on its own
+  (`FENCE_SYSTEM_READ_PATHS`, `FENCE_TOOLING_READ_PATHS`), unless
+  `strictDenyRead` is on, plus that `denyRead` wins over them;
+- what a denial looks like from inside (`DENIAL_SYMPTOMS`): a blocked read is
+  `Permission denied`, a write outside the project is `Read-only file system`,
+  and — the case that misleads — listing a hidden directory *succeeds* with an
+  empty result, so "no such file" cannot be read as "nothing is there";
+- that the sandbox's `/tmp` is a private, empty tmpfs that vanishes with the
+  sandbox, which is not the host `/tmp`.
+
+Fence's built-in command deny list stays out of the snapshot because the
+resolver does not expose it; the snapshot says only that it is longer, since a
+list it cannot see would be a guess.
 
 The snapshot is written **host-side** (`<host>/enforced-policy.md`) and exposed
 to the sandbox read-only with `fence --expose-host-path`, referenced by an
@@ -318,8 +339,8 @@ it; if the exposure fails, the `instructions` entry is skipped harmlessly.
 - You edit permissions in `~/.config/ocdash/projects/<uuid>/policy.jsonc`
   (personal) and optionally commit `.ocdash/shared-domains.jsonc` (shared).
   Nothing lands in project git by default.
-- The agent can read `.opencode-local/enforced-policy.md` to learn its real
-  limits.
+- The agent can read the host-side `enforced-policy.md`, exposed into the sandbox
+  read-only, to learn its real limits.
 - A plain `fence`/`opencode` run in the project no longer picks up ocdash's
   policy — less cross-tool interference, at the cost of ocdash-only scoping.
 - The dashboard no longer edits project config files; it scaffolds and verifies

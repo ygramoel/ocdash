@@ -36,6 +36,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `~/.local/share` at all, so a host-side login never reaches a project's agent.
   The design notes record the free-model run as measured, and the example policy
   and the README say which domains it needs.
+- The advisory snapshot the agent reads at session start now says what its lists
+  *mean*, not just what is in them: whether reads are denied by default (and so
+  whether the Read list is the whole allowlist), the read-only system and
+  tooling paths Fence adds on its own, that a write outside the project is
+  read-only, what a blocked action actually looks like from inside (a hidden
+  directory lists as empty, without an error), and that the sandbox has its own
+  private `/tmp`. The old text listed the rules without the semantics, which
+  left the agent unable to tell a policy denial from a missing file.
+
+### Fixed
+
+- A project whose OpenCode config ocdash does not own (a hand-written
+  `opencode.jsonc`, or an `opencode.json` it did not write) no longer silently
+  loses the agent's pointer to the enforced-policy snapshot. The launchers print
+  a warning and the dashboard shows it in the project row; the sandbox itself is
+  unaffected, so the start is not refused.
 
 ## [0.9.0] - 2026-12-30
 
@@ -61,10 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   exception out of a strict global rule (allow `git push origin docs` while the
   shared config denies `git push`). Also on the command line, as
   `--allow-command` / `--deny-command` for `ocweb.py` and `octui.py`.
-- The advisory snapshot the agent reads at session start
-  (`.opencode-local/enforced-policy.md`) and the dashboard's **Show resolved
-  rules** view now include Fence's command policy, so a denied command such as
-  `git push` is visible rather than only implied by the network allowlist.
+- The advisory snapshot the agent reads at session start (the host-side
+  `enforced-policy.md`, exposed read-only into the sandbox) and the dashboard's
+  **Show resolved rules** view now include Fence's command policy, so a denied
+  command such as `git push` is visible rather than only implied by the network
+  allowlist.
 
 ### Fixed
 

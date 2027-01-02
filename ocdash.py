@@ -908,7 +908,7 @@ class Manager:
             # pass_fds keeps the lock fd open in the sandbox, which holds the
             # lock (via `bwrap --sync-fd`) for the server's lifetime.
             try:
-                settings, snapshot, resolved = occommon.prepare_project(path)
+                settings, snapshot, resolved, warning = occommon.prepare_project(path)
             except OcError as exc:
                 project_lock.release()
                 raise UserError(str(exc))
@@ -934,6 +934,7 @@ class Manager:
                 raise UserError(f"could not start Fence: {exc}")
             run = Run(proc, password)
             run.settings_digest = occommon.policy_digest(path)
+            run.warning = warning
             run.project_lock = project_lock
             self.runs[project["id"]] = run
         threading.Thread(target=self._watch, args=(project, run), daemon=True).start()

@@ -146,8 +146,11 @@ entries:
 
 You do not normally write it by hand. If you prefer comments or full manual
 control, create `<project>/opencode.jsonc` instead: OpenCode prefers it over
-`opencode.json`, and then ocdash leaves that project's OpenCode config alone and
-the dashboard warns.
+`opencode.json`, and then ocdash leaves that project's OpenCode config alone.
+You then also lose the automatic `instructions` pointer to the policy snapshot,
+so ocdash warns — in the dashboard's project row and from the launchers — and
+the agent is not told what the sandbox allows until you add the entry by hand.
+The sandbox itself is unaffected either way.
 
 ### How the two files combine
 

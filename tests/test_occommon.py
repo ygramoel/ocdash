@@ -427,6 +427,40 @@ class EnforcedSummaryTests(unittest.TestCase):
         text = self._summary({"filesystem": {}, "network": {}})
         self.assertIn("- Denied (explicit): (none)", text)
 
+    def test_default_deny_read_states_the_polarity_and_fences_own_paths(self):
+        text = self._summary({"filesystem": {"defaultDenyRead": True,
+                                             "allowRead": ["/data"]}})
+        self.assertIn("Reads are denied by default", text)
+        self.assertIn("the Read list is the whole allowlist", text)
+        # Fence's silently-added paths are named, so they are not a surprise.
+        self.assertIn("/usr", text)
+        self.assertIn("~/bin", text)
+        self.assertIn("strictDenyRead", text)
+
+    def test_without_default_deny_read_reads_are_open(self):
+        text = self._summary({"filesystem": {"allowRead": ["/data"]}})
+        self.assertIn("Reads are open by default", text)
+        self.assertNotIn("Fence also reads its own system", text)
+
+    def test_strict_deny_read_says_fences_defaults_are_off(self):
+        text = self._summary({"filesystem": {"defaultDenyRead": True,
+                                             "strictDenyRead": True}})
+        self.assertIn("does not add its own readable paths", text)
+        self.assertNotIn("Fence also reads its own system", text)
+
+    def test_network_is_stated_as_an_allowlist(self):
+        text = self._summary({"network": {"allowedDomains": ["example.com"]}})
+        self.assertIn("Fence denies every domain that is not here", text)
+        self.assertIn("example.com", text)
+
+    def test_lists_what_a_denial_looks_like_and_the_private_tmp(self):
+        text = self._summary({"filesystem": {}, "network": {}})
+        self.assertIn("## What a denial looks like", text)
+        self.assertIn('fails with "Permission denied"', text)
+        self.assertIn('fails with "Read-only file system"', text)
+        self.assertIn("looks like an empty directory", text)
+        self.assertIn("its own private /tmp", text)
+
 
 class WriteWarningTests(unittest.TestCase):
     def test_warning_when_the_project_is_not_writable(self):
@@ -492,7 +526,7 @@ class OpenCodePolicyTests(unittest.TestCase):
         self.assertTrue(occommon._managed_opencode(good))
         self.assertTrue(occommon._managed_opencode(
             {"$schema": occommon.OPENCODE_SCHEMA, "permissions": [],
-             "instructions": [".opencode-local/enforced-policy.md"]}))
+             "instructions": ["/host/enforced-policy.md"]}))
         self.assertFalse(occommon._managed_opencode({"permissions": []}))
         self.assertFalse(occommon._managed_opencode(
             {"$schema": occommon.OPENCODE_SCHEMA, "permissions": [], "extra": 1}))
@@ -555,6 +589,19 @@ class OpenCodePolicyTests(unittest.TestCase):
         document = json.loads((self.project / "opencode.json").read_text())
         self.assertEqual(document["instructions"], ["/host/snapshot.md"])
         self.assertEqual(occommon.opencode_status(self.project), "local")
+
+    def test_no_snapshot_warning_for_a_managed_config(self):
+        occommon.write_opencode_policy(self.project, self.entries(read=["/r"]))
+        self.assertIsNone(occommon.opencode_snapshot_warning(self.project))
+
+    def test_snapshot_warning_names_the_unmanaged_config(self):
+        self.assertIsNone(occommon.opencode_snapshot_warning(self.project))
+        (self.project / "opencode.json").write_text('{"permissions": []}')
+        self.assertIn("opencode.json", occommon.opencode_snapshot_warning(self.project))
+        (self.project / "opencode.json").unlink()
+        (self.project / "opencode.jsonc").write_text("{}")
+        self.assertIn("opencode.jsonc",
+                      occommon.opencode_snapshot_warning(self.project))
 
 
 class LockTests(unittest.TestCase):
