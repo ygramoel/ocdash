@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   loses the agent's pointer to the enforced-policy snapshot. The launchers print
   a warning and the dashboard shows it in the project row; the sandbox itself is
   unaffected, so the start is not refused.
+- PDF export keeps the converter's own error output and retries a
+  Chromium-family browser with the legacy `--headless` when `--headless=new`
+  writes no file. Discarding stderr left a bare "produced no output file", which
+  said nothing about *why* — the one thing a browser that exits 0 without
+  printing can still tell you.
 
 ## [0.9.0] - 2026-12-30
 

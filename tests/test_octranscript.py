@@ -7,10 +7,13 @@ OpenCode or sandbox is involved.
 """
 
 import json
+import shutil
 import sqlite3
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from tests import support  # noqa: F401  (puts the repository root on sys.path)
 import octranscript
@@ -166,6 +169,89 @@ class TurnTests(unittest.TestCase):
         self.assertIn("<strong>bold</strong>", html)
         self.assertNotIn('class="tool"', html)
         self.assertIn("Test session", html)
+
+
+class PdfConverterTests(unittest.TestCase):
+    """The converter list and the fall-through, without a real browser: only
+    chromium is faked onto the PATH, so the Chromium candidates are the only
+    ones built."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.html = self.dir / "t.html"
+        self.html.write_text("<p>hi</p>")
+        self.pdf = self.dir / "t.pdf"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    @staticmethod
+    def _which(names):
+        return lambda name: f"/usr/bin/{name}" if name in names else None
+
+    def test_each_browser_is_tried_in_both_headless_modes(self):
+        with mock.patch.object(octranscript.shutil, "which",
+                               self._which({"chromium", "google-chrome"})):
+            candidates = octranscript._pdf_candidates(self.html, self.pdf)
+        try:
+            self.assertEqual([c[0] for c in candidates], [
+                "chromium --headless=new", "chromium --headless",
+                "google-chrome --headless=new", "google-chrome --headless"])
+            for _, argv, profile in candidates:
+                self.assertTrue(profile)
+                self.assertIn(f"--print-to-pdf={self.pdf}", argv)
+        finally:
+            for _, _, profile in candidates:
+                shutil.rmtree(profile, ignore_errors=True)
+
+    def test_forced_engine_list_is_restricted(self):
+        with mock.patch.object(octranscript.shutil, "which",
+                               self._which({"chromium", "weasyprint"})):
+            candidates = octranscript._pdf_candidates(self.html, self.pdf,
+                                                      engine="chromium")
+        for _, _, profile in candidates:
+            shutil.rmtree(profile, ignore_errors=True)
+        self.assertTrue(candidates)
+        self.assertTrue(all("chromium" in c[0] for c in candidates))
+
+    def test_falls_back_to_the_legacy_headless_flag(self):
+        def fake_run(argv, **kwargs):
+            if argv[1] == "--headless=new":
+                return subprocess.CompletedProcess(argv, 0, "", "no printing")
+            Path(self.pdf).write_text("%PDF")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(octranscript.shutil, "which",
+                               self._which({"chromium"})), \
+                mock.patch.object(octranscript.subprocess, "run", fake_run):
+            name, errors = octranscript.html_to_pdf(self.html, self.pdf)
+        self.assertEqual(name, "chromium --headless")
+        self.assertIsNone(errors)
+
+    def test_a_run_that_writes_nothing_keeps_the_browsers_own_words(self):
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, "", "confined: cannot write")
+
+        with mock.patch.object(octranscript.shutil, "which",
+                               self._which({"chromium"})), \
+                mock.patch.object(octranscript.subprocess, "run", fake_run):
+            name, errors = octranscript.html_to_pdf(self.html, self.pdf)
+        self.assertIsNone(name)
+        self.assertEqual(len(errors), 2)
+        self.assertIn("produced no output file", errors[0])
+        self.assertIn("confined: cannot write", errors[0])
+
+    def test_a_crashing_converter_reports_its_exit_code(self):
+        def fake_run(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 5, "", "Trace/breakpoint trap")
+
+        with mock.patch.object(octranscript.shutil, "which",
+                               self._which({"chromium"})), \
+                mock.patch.object(octranscript.subprocess, "run", fake_run):
+            _, errors = octranscript.html_to_pdf(self.html, self.pdf)
+        self.assertIn("exited with code 5", errors[0])
+        self.assertIn("Trace/breakpoint trap", errors[0])
 
 
 if __name__ == "__main__":

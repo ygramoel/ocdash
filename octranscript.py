@@ -614,15 +614,32 @@ def to_html(session, turns, title=None):
 PDF_ENGINES = ("weasyprint", "wkhtmltopdf", "chromium")
 CHROMIUM_BROWSERS = ("chromium", "chromium-browser", "google-chrome",
                      "google-chrome-stable", "brave-browser", "microsoft-edge")
+# Chromium's --print-to-pdf is the most fragile of the three engines: builds
+# disagree on whether the new headless mode honours it, and a wrapper (snap,
+# flatpak) can exit 0 without writing anything. So each browser is tried once
+# per mode, and its stderr is kept -- with --print-to-pdf it is the only
+# explanation for a run that produced no file.
+CHROMIUM_HEADLESS = ("--headless=new", "--headless")
+
+
+def _chromium_argv(browser, headless, profile, uri, pdf_path):
+    return [browser, headless, "--disable-gpu", "--no-sandbox",
+            "--disable-dev-shm-usage", "--no-first-run",
+            "--no-default-browser-check", "--disable-extensions",
+            f"--user-data-dir={profile}", "--no-pdf-header-footer",
+            f"--print-to-pdf={pdf_path}", uri]
 
 
 def _pdf_candidates(html_path, pdf_path, engine=None):
-    """List (name, argv, temp_dir) converters to try, in preference order.
+    """List (name, argv, profile) converters to try, in preference order.
 
     A non-None `engine` (one of PDF_ENGINES) restricts the list to that engine.
     Each Chromium-family entry gets a throwaway profile directory that the
-    caller must remove; other entries carry temp_dir=None."""
+    caller must remove; other entries carry profile=None. A Chromium browser is
+    listed once per headless mode, because builds disagree on which one honours
+    --print-to-pdf."""
     wpath, ppath = str(html_path), str(pdf_path)
+    uri = Path(wpath).resolve().as_uri()
     candidates = []
     if engine in (None, "weasyprint") and shutil.which("weasyprint"):
         candidates.append(("weasyprint", ["weasyprint", wpath, ppath], None))
@@ -631,16 +648,29 @@ def _pdf_candidates(html_path, pdf_path, engine=None):
                                            "--enable-local-file-access",
                                            wpath, ppath], None))
     if engine in (None, "chromium"):
-        uri = Path(wpath).resolve().as_uri()
         for browser in CHROMIUM_BROWSERS:
-            if shutil.which(browser):
+            if not shutil.which(browser):
+                continue
+            for headless in CHROMIUM_HEADLESS:
                 profile = tempfile.mkdtemp(prefix="octranscript-chrome-")
-                candidates.append((browser, [
-                    browser, "--headless=new", "--disable-gpu", "--no-sandbox",
-                    "--disable-dev-shm-usage", f"--user-data-dir={profile}",
-                    "--no-pdf-header-footer", f"--print-to-pdf={ppath}", uri,
-                ], profile))
+                candidates.append((f"{browser} {headless}",
+                                   _chromium_argv(browser, headless, profile,
+                                                  uri, ppath), profile))
     return candidates
+
+
+def _converter_error(name, proc):
+    """The reason a converter failed, with its own output appended.
+
+    A Chromium that exits 0 without writing says why on stderr (a missing
+    --print-to-pdf support, a confined output path, ...); discarding it leaves
+    only "produced no output file", which cannot be acted on."""
+    detail = " ".join((proc.stderr or proc.stdout or "").split())
+    if proc.returncode != 0:
+        message = f"{name}: exited with code {proc.returncode}"
+    else:
+        message = f"{name}: produced no output file"
+    return f"{message}: {detail[:400]}" if detail else message
 
 
 def html_to_pdf(html_path, pdf_path, engine=None):
@@ -649,7 +679,8 @@ def html_to_pdf(html_path, pdf_path, engine=None):
     A candidate counts as successful only if it exits cleanly *and* leaves a
     non-empty file at `pdf_path`, so a converter that exits 0 without writing
     (or writes nothing) falls through to the next one. Returns
-    (converter_name, None) on success, or (None, [errors]) if none worked."""
+    (converter_name, None) on success, or (None, [errors]) if none worked; each
+    error carries the converter's own output."""
     errors = []
     candidates = _pdf_candidates(html_path, pdf_path, engine)
     if not candidates:
@@ -657,16 +688,20 @@ def html_to_pdf(html_path, pdf_path, engine=None):
             errors.append(f"{engine}: not installed")
         return None, errors
     pdf = Path(pdf_path)
-    for name, argv, profile in candidates:
-        try:
-            subprocess.run(argv, check=True, stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL)
-            if pdf.is_file() and pdf.stat().st_size > 0:
-                return name, None
-            errors.append(f"{name}: produced no output file")
-        except (OSError, subprocess.CalledProcessError) as exc:
-            errors.append(f"{name}: {exc}")
-        finally:
+    try:
+        for name, argv, profile in candidates:
+            try:
+                proc = subprocess.run(argv, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True)
+                if (proc.returncode == 0 and pdf.is_file()
+                        and pdf.stat().st_size > 0):
+                    return name, None
+                errors.append(_converter_error(name, proc))
+            except OSError as exc:
+                errors.append(f"{name}: {exc}")
+    finally:
+        # Remove every profile, including those of candidates never reached.
+        for _, _, profile in candidates:
             if profile:
                 shutil.rmtree(profile, ignore_errors=True)
     return None, errors
