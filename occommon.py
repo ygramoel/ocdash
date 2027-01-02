@@ -170,10 +170,25 @@ def write_private_file(path, text):
     os.replace(tmp, path)
 
 
+def project_tmp_dir(private):
+    """A short, project-specific temporary directory for Fence.
+
+    Fence puts its bridge and argv-exec Unix sockets under ``os.TempDir()``, and
+    a Unix socket path is limited to about 107 bytes; a deep project path would
+    push those sockets past the limit. The directory therefore lives under the
+    system temporary directory with a short, stable name derived from the
+    project. Fence binds only this directory into the sandbox, so the rest of
+    the host /tmp (X11 sockets and all) stays hidden."""
+    token = hashlib.sha256(str(private.resolve()).encode()).hexdigest()[:16]
+    base = os.environ.get("TMPDIR") or "/tmp"
+    return Path(base) / f"ocdash-{token}"
+
+
 def ensure_private(project):
     """Create and return <project>/.opencode-local, refusing symlinks.
 
-    Also keeps Git (including OpenCode's snapshot repository, which lives inside
+    Also creates the short temp directory Fence uses (see ``project_tmp_dir``)
+    and keeps Git (including OpenCode's snapshot repository, which lives inside
     this folder and snapshots the project's work tree) away from the folder with
     a .gitignore holding '*'."""
     private = project / PRIVATE_NAME
@@ -192,6 +207,16 @@ def ensure_private(project):
         if folder.is_symlink():
             raise OcError(f"private storage subdirectory must not be a symlink: {folder}")
         folder.mkdir(exist_ok=True, mode=0o700)
+    tmp = project_tmp_dir(private)
+    if tmp.is_symlink():
+        raise OcError(f"temporary storage must not be a symlink: {tmp}")
+    try:
+        tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # The name is predictable, so insist on our own private directory even
+        # if something else already created it (chmod fails if we are not owner).
+        os.chmod(tmp, 0o700)
+    except OSError as exc:
+        raise OcError(f"cannot prepare {tmp}: {exc.strerror or exc}")
     try:
         with open(private / ".gitignore", "x") as handle:
             handle.write("*\n")
@@ -263,9 +288,10 @@ def require_sqlite3():
 # One project's OpenCode data (sessions, snapshots, the SQLite database) may
 # only be used by one server/TUI at a time. The lock is an advisory flock(2) on
 # <private>/lock: the kernel releases it when the last holder exits, so there is
-# no stale-lock case to detect or override. The launcher passes the fd to the
-# sandbox as `bwrap --sync-fd`, so the lock lives exactly as long as the
-# sandboxed process (even if the launcher is killed and the server is orphaned).
+# no stale-lock case to detect or override. The launcher passes the fd to Fence
+# (a server via subprocess pass_fds, the TUI by clearing close-on-exec before
+# exec). Fence outlives the launcher, so the lock lives exactly as long as the
+# sandboxed process, even if the launcher is killed and the server is orphaned.
 LOCK_MODE_LABELS = {
     "tui": "a terminal session (octui.py)",
     "server": "a browser server (ocdash.py or ocweb.py)",
@@ -287,19 +313,13 @@ def lock_holder_message(holder):
 
 
 class ProjectLock:
-    """An acquired lock; keep it (and its fd, inherited by the sandbox) alive
-    for as long as the project is open, then release()."""
+    """An acquired lock; keep it (and its fd, passed to Fence) alive for as long
+    as the project is open, then release()."""
 
     def __init__(self, path, fd, info):
         self.path = path
         self.fd = fd
         self.info = info
-
-    def sandbox_fd(self):
-        """The fd to pass to `bwrap --sync-fd`, so the sandbox holds the lock.
-        Clearing close-on-exec lets it survive octui.py's exec into bwrap."""
-        os.set_inheritable(self.fd, True)
-        return self.fd
 
     def release(self):
         if self.fd < 0:
@@ -391,18 +411,17 @@ def lock_status(private):
 # -------------------------------------------------------------------- fence
 
 
-# The outer bwrap gives Fence an empty, private /tmp. With `fence -p`, Fence
-# would otherwise mount the host's real /tmp into the sandbox (see the design
-# notes); keep the wrapper for the TUI too, for consistency and defence in
-# depth. Do not remove it. `sync_fd` is the project lock's fd: bwrap keeps it
-# open for the sandbox's lifetime, holding the lock for exactly that long.
-def sandbox_prefix(sync_fd=None):
-    cmd = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp"]
-    if sync_fd is not None:
-        cmd += ["--sync-fd", str(sync_fd)]
-    return cmd
-
-
+# Fence runs the sandbox itself (it invokes bubblewrap internally), so ocdash
+# must not wrap Fence in another bwrap: on systems that restrict unprivileged
+# user namespaces (Ubuntu 24.04+/Mint 22+), the nested user namespace is refused
+# and the sandbox never starts.
+#
+# `fence -p` shares the directory holding its bridge sockets with the sandbox,
+# and that directory is `os.TempDir()`. `sandbox_env` therefore points TMPDIR at
+# a short per-project directory (see `project_tmp_dir`), so Fence binds only that
+# into the sandbox while its own `--tmpfs /tmp` keeps the rest of the host /tmp
+# hidden. Left at the default, Fence would bind the whole host /tmp into the
+# sandbox, exposing unrelated files and pathname sockets (for example X11).
 def sandbox_env(private, password=None):
     """Environment for an OpenCode process running inside Fence for `private`."""
     env = os.environ.copy()
@@ -410,6 +429,10 @@ def sandbox_env(private, password=None):
         "XDG_DATA_HOME": str(private / "data"),
         "XDG_STATE_HOME": str(private / "state"),
         "XDG_CACHE_HOME": str(private / "cache"),
+        # Fence shares the directory holding its bridge sockets (os.TempDir())
+        # with the sandbox. Point TMPDIR at the short per-project directory (see
+        # project_tmp_dir) so it binds only that, not the host's /tmp.
+        "TMPDIR": str(project_tmp_dir(private)),
         # npm (used for OpenCode plugins) keeps its cache and logs inside the
         # project instead of the shared ~/.npm. Both cases are set to be safe.
         "npm_config_cache": str(private / "npm-cache"),
@@ -423,26 +446,23 @@ def sandbox_env(private, password=None):
     return env
 
 
-def server_command(port, settings, sync_fd=None, expose=()):
+def server_command(port, settings, expose=()):
     extra = []
     for path in expose:
         extra += ["--expose-host-path", str(path)]
-    return sandbox_prefix(sync_fd) + [
-        "fence", *extra, "--settings", str(settings), "-p", str(port), "--",
-        "opencode", "serve", "--hostname", "127.0.0.1", "--port", str(port),
-    ]
+    return ["fence", *extra, "--settings", str(settings), "-p", str(port),
+            "--", "opencode", "serve", "--hostname", "127.0.0.1",
+            "--port", str(port)]
 
 
-def tui_command(settings, sync_fd=None, expose=()):
+def tui_command(settings, expose=()):
     # --standalone runs the TUI with a private server, so one terminal is one
     # project: no shared background service, no per-user session database.
     extra = []
     for path in expose:
         extra += ["--expose-host-path", str(path)]
-    return sandbox_prefix(sync_fd) + [
-        "fence", *extra, "--settings", str(settings), "--", "opencode",
-        "--standalone",
-    ]
+    return ["fence", *extra, "--settings", str(settings), "--", "opencode",
+            "--standalone"]
 
 
 # ------------------------------------------------------------------- policy

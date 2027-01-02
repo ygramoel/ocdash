@@ -8,9 +8,9 @@ filter denies ``mount``. Run this file from a normal login shell instead:
 
     tests/run_smoke.sh
 
-They exercise the real wrapping command ``bwrap --dev-bind / / --tmpfs /tmp
-fence ...`` with a stub ``opencode`` placed inside the project, so no model
-provider or outbound network is required.
+They exercise the real launch command ``fence ...`` (Fence runs bubblewrap
+itself; ocdash no longer wraps it) with a stub ``opencode`` placed inside the
+project, so no model provider or outbound network is required.
 """
 
 import http.client
@@ -82,11 +82,11 @@ def _cache_base():
 def _scratch():
     """A scratch TemporaryDirectory the sandbox can actually see.
 
-    The real command (``bwrap --dev-bind / / --tmpfs /tmp fence ...``) mounts a
-    private tmpfs on ``/tmp``, so a fixture created there would be hidden; the
-    scratch directory must live elsewhere. Nothing else about the location
-    matters: the fixtures Fence needs are bound explicitly -- the project as
-    ``.`` (``allowWrite``) and ``shared`` via ``allowRead``.
+    The real command (``fence ...``) mounts a private tmpfs on ``/tmp``, so a
+    fixture created there would be hidden; the scratch directory must live
+    elsewhere. Nothing else about the location matters: the fixtures Fence needs
+    are bound explicitly -- the project as ``.`` (``allowWrite``) and ``shared``
+    via ``allowRead``.
 
     Default to the XDG cache directory (``$XDG_CACHE_HOME`` or ``~/.cache``) so
     the suite runs with no configuration and leaves the checkout untouched;
@@ -150,8 +150,7 @@ class SmokeTests(unittest.TestCase):
                     "denyRead": [str(shared / "secret")],
                 }}))
             result = subprocess.run(
-                ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                 "fence", "--", "bash", "-c",
+                ["fence", "--", "bash", "-c",
                  "cat inside.txt; "
                  f"cat {shared}/public.txt; "
                  f"(cat {shared}/secret/token.txt >/dev/null 2>&1 && echo LEAKED "

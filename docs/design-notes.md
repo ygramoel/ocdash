@@ -97,25 +97,39 @@ Consequences:
 The bridge needs the host to see the socket the sandbox creates in `/tmp`; Fence
 shares the whole directory rather than only that socket.
 
-### Workaround: an outer `bwrap --tmpfs /tmp`
+### Workaround: point `TMPDIR` at a short per-project directory
 
-ocdash wraps Fence in an outer bubblewrap that puts an empty private tmpfs on
-`/tmp`. Fence then binds that empty directory instead of the host's. It does not
-depend on Fence's internal handling of `TMPDIR`, needs no cleanup, and costs one
-flag. Do not remove it.
+`fence -p` shares the directory that holds its bridge sockets with the sandbox,
+and that directory is `os.TempDir()`. ocdash sets `TMPDIR` to a short
+per-project directory under the system temp directory (`/tmp/ocdash-<hash>`), so
+Fence binds only that directory into the sandbox, while its own `--tmpfs /tmp`
+keeps the rest of the host `/tmp` out. The host `/tmp`, and the pathname sockets
+in it (`/tmp/.X11-unix/X0`), are then not reachable — the same protection the old
+outer `bwrap --tmpfs /tmp` gave, without a second sandbox.
 
-(`TMPDIR` was tried first. Fence places its bridge sockets under `$TMPDIR`, but
-its Landlock layer only allows writes to `/tmp` and the policy's `allowWrite`
-paths, so pointing `TMPDIR` outside the project broke OpenCode's writes. The
-outer `bwrap --tmpfs /tmp` fixes the problem at the layer that actually mounts
-`/tmp`.)
+Two constraints pin the location down:
+
+- It must be writable by the sandbox. Fence's Landlock layer allows writes only
+  to `/tmp` and the policy's `allowWrite` paths, and its "repair TMPDIR" step
+  probes writability *before* Landlock is applied — so a directory outside
+  `/tmp` *and* outside the project looks usable and then turns out unwritable
+  once Landlock is on. `/tmp` is always allowed.
+- It must be short. Fence's bridge and argv-exec Unix sockets live under
+  `TMPDIR`, and a Unix socket path is limited to about 107 bytes
+  (`fence-argv-exec-<pid>/control.sock` alone is 39), so a deep project path
+  cannot be the `TMPDIR`.
+
+ocdash no longer wraps Fence in an outer bubblewrap. A nested unprivileged user
+namespace is refused on systems that restrict them (Ubuntu 24.04+/Mint 22+), so
+the wrapper made the sandbox fail to start there; and it is not needed for
+`/tmp`, since `TMPDIR` handles that.
 
 ### X11
 
 A secondary mitigation is to tighten the X server, for example
 `xhost -SI:localuser:$USER`, so it refuses cookie-less connections. Desktop
 sessions often re-add that rule at login, so it may need an autostart entry.
-With the outer `bwrap` workaround the X socket is not visible to the sandbox
+With `TMPDIR` pointed at the project the X socket is not visible to the sandbox
 anyway; the `xhost` rule is defense in depth.
 
 ### Fence's silent default read paths
@@ -183,10 +197,10 @@ is already held.
 
 Two details make this robust:
 
-- The lock fd is passed to the sandbox as `bwrap --sync-fd`, which keeps it open
-  for the sandbox's lifetime. The lock therefore tracks the sandboxed process,
-  not the launcher, so a server orphaned by a killed dashboard still holds its
-  lock.
+- The lock fd is passed to Fence (a server via `pass_fds`, the TUI by clearing
+  close-on-exec before `exec`), which keeps it open for the sandbox's lifetime.
+  The lock therefore tracks the sandboxed process, not the launcher, so a server
+  orphaned by a killed dashboard still holds its lock.
 - `flock` is released by the kernel when the holder exits, so there is no
   stale-lock case and no override flag. The lock file is created once and never
   unlinked, so the lock always refers to the same inode.
@@ -329,15 +343,14 @@ start one *shared* background service per user account
 model, so `octui.py` runs:
 
 ```
-bwrap --dev-bind / / --tmpfs /tmp fence -- opencode --standalone
+fence -- opencode --standalone
 ```
 
 `--standalone` gives the TUI its own private server, so one terminal is one
 project, with no shared daemon and no per-user session database. Other
 differences from the browser launchers:
 
-- No port and no `fence -p`, so none of the host-`/tmp` exposure applies. The
-  outer `bwrap --tmpfs /tmp` is kept for consistency and defence in depth.
+- No port and no `fence -p`, so nothing shares the host `/tmp` anyway.
 - No password, no readiness poll: the TUI talks to its own private server.
 - The launcher `os.execvpe`s the sandbox instead of forking a new session, so
   the TUI owns the terminal and Ctrl+C, resizing and the exit status pass

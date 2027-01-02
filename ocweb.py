@@ -141,8 +141,7 @@ def main():
         parser.error("; ".join(problems))
     if warning:
         print(f"warning: {warning}", file=sys.stderr, flush=True)
-    cmd = occommon.server_command(port, settings, lock.sandbox_fd(),
-                                  expose=[snapshot])
+    cmd = occommon.server_command(port, settings, expose=[snapshot])
     base_url = f"http://127.0.0.1:{port}"
     login_url = occommon.login_url(port, password)
     print(f"Project: {project}", flush=True)
@@ -150,8 +149,8 @@ def main():
     print(f"Starting: {' '.join(cmd)}", flush=True)
 
     try:
-        # pass_fds keeps the lock fd open in the child; `bwrap --sync-fd` then
-        # holds the lock for the server's lifetime, even if this launcher dies.
+        # pass_fds keeps the lock fd open in Fence, which holds the lock for the
+        # server's lifetime, even if this launcher dies.
         process = subprocess.Popen(cmd, cwd=project, env=env, start_new_session=True,
                                    pass_fds=(lock.fd,))
     except OSError as exc:

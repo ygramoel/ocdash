@@ -18,8 +18,9 @@ Files (standard library only, no database):
 
 "roots" limits which folders the dashboard may browse and add as projects;
 hidden (dot-prefixed) folders below a root are never allowed.
-Servers run as `bwrap --tmpfs /tmp fence -p PORT -- opencode serve ...`: the
-outer bwrap hides the host's /tmp from the sandbox (Fence shares it with -p).
+Servers run as `fence -p PORT -- opencode serve ...`. Fence runs bubblewrap
+itself; ocdash points TMPDIR at a short per-project temp directory so Fence never
+shares the host's /tmp (which it would otherwise bind in for -p).
 Servers started by the dashboard stop when the dashboard stops. Each server
 start gets a fresh random password that lives only in the dashboard's memory;
 use the dashboard's Open link to log in (a reloaded tab shows OpenCode's login
@@ -205,8 +206,9 @@ def _install_hint(binary):
 # ----------------------------------------------------------- wrong opencode
 #
 # The OpenCode desktop app is a GUI: it opens a Wayland or X11 window, and the
-# sandbox deliberately provides no display (`bwrap --tmpfs /tmp` hides
-# /tmp/.X11-unix, and the example policy denies /run). When the `opencode` on
+# sandbox deliberately provides no display (Fence keeps a private /tmp, so
+# /tmp/.X11-unix is not visible, and the example policy denies /run). When the
+# `opencode` on
 # PATH is that program rather than the CLI, `opencode serve` dies while setting up
 # its event loop, and the dashboard would otherwise show only "server exited with
 # code 1". Since the desktop app's Linux packages install a command called
@@ -899,14 +901,13 @@ class Manager:
             # confines it. If it cannot be written, the start fails; OpenCode
             # is never started without Fence.
             #
-            # With `fence -p`, Fence mounts the host's real /tmp into the
-            # sandbox, exposing its files and unix sockets (X11, other
-            # sandboxes' sockets, ...). The outer bwrap gives Fence an empty,
-            # private /tmp instead, whatever Fence does with it. Do not add
-            # --die-with-parent here: servers are started from short-lived
-            # request threads, and the signal is tied to the forking thread.
-            # pass_fds keeps the lock fd open in the sandbox, which holds the
-            # lock (via `bwrap --sync-fd`) for the server's lifetime.
+            # sandbox_env points TMPDIR at the project's private storage, so
+            # Fence binds only that directory into the sandbox and the host's
+            # real /tmp (X11, other sandboxes' sockets, ...) stays hidden; see
+            # occommon. Do not add --die-with-parent here: servers are started
+            # from short-lived request threads, and the signal is tied to the
+            # forking thread. pass_fds keeps the lock fd open in Fence, which
+            # holds the lock for the server's lifetime.
             try:
                 settings, snapshot, resolved, warning = occommon.prepare_project(path)
             except OcError as exc:
@@ -920,8 +921,7 @@ class Manager:
                 project_lock.release()
                 raise UserError("; ".join(problems))
             env = occommon.sandbox_env(private, password)
-            cmd = occommon.server_command(port, settings, project_lock.sandbox_fd(),
-                                          expose=[snapshot])
+            cmd = occommon.server_command(port, settings, expose=[snapshot])
             LOG_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
             try:
                 with open(LOG_DIR / f"{project['id']}.log", "wb") as log:

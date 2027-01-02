@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- ocdash no longer wraps Fence in an outer `bwrap --tmpfs /tmp`. The wrapper
+  kept Fence's `-p` port bridge from sharing the host's `/tmp`, but a nested
+  unprivileged user namespace is refused on systems that restrict them (Ubuntu
+  24.04+/Mint 22+), where the wrapper stopped the sandbox from starting at all.
+  `TMPDIR` now points at a short per-project directory under the system temp
+  directory, so Fence shares only that directory and the host `/tmp` (and the
+  sockets in it, for example X11) stays hidden. The project lock's file
+  descriptor is passed to Fence itself instead of to `bwrap --sync-fd`.
 - The missing-`opencode` hint now names the CLI's installers instead of
   <https://opencode.ai>, which offers the desktop app just as prominently. The
   desktop app's Linux packages install a command called `opencode` too, but it is

@@ -624,51 +624,27 @@ class LockTests(unittest.TestCase):
             lock.release()
         self.assertIsNone(occommon.lock_status(self.private))
 
-    def test_sandbox_fd_is_inheritable(self):
-        lock = occommon.acquire_lock(self.private, "server")
-        try:
-            self.assertTrue(os.get_inheritable(lock.sandbox_fd()))
-        finally:
-            lock.release()
-
 
 class CommandTests(unittest.TestCase):
-    def test_sandbox_prefix(self):
-        self.assertEqual(occommon.sandbox_prefix(),
-                         ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp"])
-        self.assertEqual(occommon.sandbox_prefix(9),
-                         ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                          "--sync-fd", "9"])
-
     def test_server_command(self):
-        expected = ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                    "fence", "--settings", "/tmp/policy.jsonc", "-p", "1234",
+        expected = ["fence", "--settings", "/tmp/policy.jsonc", "-p", "1234",
                     "--", "opencode", "serve", "--hostname", "127.0.0.1",
                     "--port", "1234"]
         self.assertEqual(occommon.server_command(1234, "/tmp/policy.jsonc"), expected)
 
-    def test_server_command_carries_the_lock_fd(self):
-        cmd = occommon.server_command(1234, "/tmp/p.jsonc", 5)
-        self.assertEqual(cmd[:8], ["bwrap", "--dev-bind", "/", "/", "--tmpfs",
-                                   "/tmp", "--sync-fd", "5"])
-        self.assertEqual(cmd[8:], ["fence", "--settings", "/tmp/p.jsonc", "-p",
-                                   "1234", "--", "opencode", "serve",
-                                   "--hostname", "127.0.0.1", "--port", "1234"])
-
     def test_tui_command(self):
         self.assertEqual(occommon.tui_command("/tmp/p.jsonc"),
-                         ["bwrap", "--dev-bind", "/", "/", "--tmpfs", "/tmp",
-                          "fence", "--settings", "/tmp/p.jsonc", "--", "opencode",
+                         ["fence", "--settings", "/tmp/p.jsonc", "--", "opencode",
                           "--standalone"])
 
     def test_server_command_exposes_read_only_paths(self):
         cmd = occommon.server_command(1234, "/tmp/p.jsonc",
                                       expose=["/host/enforced-policy.md"])
-        self.assertEqual(cmd[6:10], ["fence", "--expose-host-path",
-                                     "/host/enforced-policy.md", "--settings"])
+        self.assertEqual(cmd[:4], ["fence", "--expose-host-path",
+                                   "/host/enforced-policy.md", "--settings"])
         cmd = occommon.tui_command("/tmp/p.jsonc", expose=["/host/snap.md"])
-        self.assertEqual(cmd[6:10], ["fence", "--expose-host-path",
-                                     "/host/snap.md", "--settings"])
+        self.assertEqual(cmd[:4], ["fence", "--expose-host-path",
+                                   "/host/snap.md", "--settings"])
 
 
 class SandboxEnvTests(unittest.TestCase):
@@ -681,6 +657,7 @@ class SandboxEnvTests(unittest.TestCase):
         self.assertEqual(env["XDG_DATA_HOME"], str(self.private / "data"))
         self.assertEqual(env["XDG_STATE_HOME"], str(self.private / "state"))
         self.assertEqual(env["XDG_CACHE_HOME"], str(self.private / "cache"))
+        self.assertEqual(env["TMPDIR"], str(occommon.project_tmp_dir(self.private)))
         self.assertEqual(env["npm_config_cache"], str(self.private / "npm-cache"))
         self.assertEqual(env["NPM_CONFIG_CACHE"], str(self.private / "npm-cache"))
         self.assertEqual(env["npm_config_logs_dir"], str(self.private / "npm-logs"))
@@ -691,6 +668,15 @@ class SandboxEnvTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"PATH": "/usr/bin"}, clear=True):
             env = occommon.sandbox_env(self.private)
         self.assertNotIn("OPENCODE_PASSWORD", env)
+
+    def test_tmpdir_is_short_and_project_specific(self):
+        a = occommon.project_tmp_dir(Path("/deep/one/project/.opencode-local"))
+        b = occommon.project_tmp_dir(Path("/deep/two/project/.opencode-local"))
+        self.assertNotEqual(a, b)
+        # Fence's longest socket is <TMPDIR>/fence-argv-exec-<pid>/control.sock
+        # (39 chars); a Unix socket path is limited to about 107 bytes, so a
+        # deep project path must not become the TMPDIR.
+        self.assertLess(len(str(a)) + 39, 107)
 
 
 if __name__ == "__main__":

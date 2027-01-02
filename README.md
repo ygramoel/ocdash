@@ -59,10 +59,10 @@ account of what this does and does not protect.
                           │  add / open / stop / move / remove
                           │  (one server per project; one TUI per project)
           ┌───────────────▼───────────────────────────────────────┐
-          │  bwrap --dev-bind / / --tmpfs /tmp                    │
-          │    fence -p <port> --                                 │
+          │  fence -p <port> --                                   │
           │      opencode serve --hostname 127.0.0.1 --port <port>│
-          │    fence -- opencode --standalone                     │
+          │  fence -- opencode --standalone                       │
+          │  (Fence runs bubblewrap itself)                       │
           └───────────────┬───────────────────────────────────────┘
                           │  project-local storage
           ┌───────────────▼───────────────┐
@@ -90,13 +90,19 @@ background service.
 
 - **One sandboxed server per project.** For a project, ocdash runs:
   ```
-  bwrap --dev-bind / / --tmpfs /tmp \
-    fence -p PORT -- opencode serve --hostname 127.0.0.1 --port PORT
+  fence -p PORT -- opencode serve --hostname 127.0.0.1 --port PORT
   ```
-  Fence discovers its own policy using the project as the working directory.
+  Fence runs bubblewrap itself and discovers its own policy using the project
+  as the working directory. ocdash does not wrap Fence in another bubblewrap: a
+  nested unprivileged user namespace is refused on Ubuntu 24.04+/Mint, so the
+  wrapper would stop the sandbox from starting.
 - **Project-local storage.** `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`
-  and npm's cache/log paths all point inside `<project>/.opencode-local/`, so
-  session databases, snapshots and caches never leave the project.
+  and npm's cache/log paths point inside `<project>/.opencode-local/`, so session
+  databases, snapshots and caches never leave the project. `TMPDIR` points at a
+  short per-project directory under the system temp directory: Fence puts its
+  bridge sockets there and shares only that directory with the sandbox, so the
+  host's real `/tmp` stays hidden. It has to be short, because a Unix socket path
+  is limited to about 107 bytes.
 - **Automatic login.** Each start gets a fresh random password, passed to the
   server as `OPENCODE_PASSWORD`. The browser is opened with `?auth_token=…`, so
   there is no login screen and no copy-paste. The password is never written to
@@ -112,8 +118,9 @@ background service.
 - **One instance per project.** `ocdash.py`, `ocweb.py` and `octui.py` take an
   advisory lock on `<project>/.opencode-local/lock` for as long as a project is
   open, so the terminal and a browser server cannot use the same data at once.
-  The lock is held by the sandbox (via `bwrap --sync-fd`) and dropped by the
-  kernel when it exits, so there is no stale lock to clear.
+  The launcher passes the lock's file descriptor to Fence, which holds it for the
+  sandbox's lifetime; the kernel drops the lock when Fence exits, so there is no
+  stale lock to clear.
 - **Fail closed.** OpenCode is only ever started through Fence. A missing or
   broken policy makes the start fail; there is no unsandboxed fallback.
 
@@ -266,10 +273,9 @@ cd ~/projects/myproject
 octui.py            # after --init (either launcher); run octui.py --init if needed
 ```
 
-- It runs `fence -- opencode --standalone` (wrapped in the same
-  `bwrap --tmpfs /tmp`), so the TUI gets its own private OpenCode server: one
-  terminal is one project, with no shared background service and no per-user
-  session database.
+- It runs `fence -- opencode --standalone`, so the TUI gets its own private
+  OpenCode server: one terminal is one project, with no shared background service
+  and no per-user session database.
 - It uses the same `<project>/.opencode-local/` storage and the same
   `<project>/fence.json` policy (with the derived `<project>/opencode.json`), so
   the browser and terminal interfaces share that project's sessions and settings.
@@ -364,10 +370,12 @@ users, `*/.opencode-local/` to `seafile-ignore.txt`).
   loopback-only, token-protected, checks the `Host` header, and restricts
   browsing to `roots`.
 
-**Fence `-p` note.** In Fence 0.1.67, exposing a port with `-p` mounts the
-host's real `/tmp` into the sandbox, which can expose Unix sockets (for example
-X11). ocdash works around this by wrapping Fence in `bwrap --tmpfs /tmp`, giving
-Fence an empty private `/tmp`. Do not remove that wrapper. (Reported upstream.)
+**Fence `-p` note.** Exposing a port with `-p` makes Fence share the directory
+holding its bridge sockets — `os.TempDir()` — with the sandbox. ocdash points
+`TMPDIR` at a short per-project directory under the system temp directory, so
+Fence shares only that directory and the host's real `/tmp` (and the sockets in
+it, for example X11) stays hidden; Fence's own `--tmpfs /tmp` does the rest.
+(The underlying `-p` behaviour was reported upstream.)
 
 ## Files ocdash creates
 

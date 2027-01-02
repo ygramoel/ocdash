@@ -6,7 +6,7 @@ sandbox:
 | Layer | Files | Needs | Runs inside ocdash? |
 |-------|-------|-------|---------------------|
 | Fast / anywhere | `test_occommon.py`, `test_ocdash.py`, `test_launchers.py`, `test_octranscript.py` | Python 3 only | yes |
-| Host-only end-to-end | `test_smoke_host.py` | real `bwrap` + `fence` | no (auto-skips) |
+| Host-only end-to-end | `test_smoke_host.py` | real `bwrap`, `fence` + `socat` | no (auto-skips) |
 
 Standard library only (`unittest`); no third-party dependency, no build step.
 
@@ -33,31 +33,33 @@ From a normal login shell, **outside** ocdash:
 tests/run_smoke.sh
 ```
 
-`test_smoke_host.py` skips itself when `FENCE_SANDBOX=1` or when
-`bwrap --dev-bind / / --tmpfs /tmp /bin/true` fails, so it is safe to run the
-whole suite (`tests/run_tests.sh`) either way; only the smoke tests will be
-reported as skipped inside ocdash.
+`test_smoke_host.py` skips itself when `FENCE_SANDBOX=1`, when the real `bwrap`,
+`fence` or `socat` is missing, or when a trivial `bwrap --dev-bind / / --tmpfs
+/tmp /bin/true` cannot start, so it is safe to run the whole suite
+(`tests/run_tests.sh`) either way; only the smoke tests will be reported as
+skipped inside ocdash.
 
 ## Why a host-only layer exists
 
 The fast tests never create a sandbox, so they run anywhere. The smoke tests
-launch the real wrapping command
+launch the real command
 
 ```
-bwrap --dev-bind / / --tmpfs /tmp fence -p PORT -- opencode serve ...
+fence -p PORT -- opencode serve ...
 ```
 
-which cannot be nested inside the ocdash sandbox. The outer sandbox's Landlock
-layer allows writes only under `/tmp` and the project, so a nested user
-namespace cannot write `/proc/self/uid_map` (`bwrap: setting up uid map:
-Permission denied`), and Fence's seccomp filter denies `mount`. That is why the
-sandbox-launch tests are kept separate and run on the host instead.
+which cannot run inside the ocdash sandbox: Fence's own bubblewrap cannot create
+a user namespace there. The outer sandbox's Landlock layer allows writes only
+under `/tmp` and the project, so the namespace cannot write
+`/proc/self/uid_map` (`bwrap: setting up uid map: Permission denied`), and
+Fence's seccomp filter denies `mount`. That is why the sandbox-launch tests are
+kept separate and run on the host instead.
 
 To keep the smoke tests free of a model provider, they substitute a stub
 `opencode` that only serves a minimal HTTP API, placed inside the project (which
-the policy allows executing). Real `bwrap` and `fence` still run, so the
-wrapping command, the `-p` port bridge and the launchers' readiness poll are all
-exercised for real.
+the policy allows executing). Real `bwrap` and `fence` still run, so the sandbox
+command, the `-p` port bridge and the launchers' readiness poll are all exercised
+for real.
 
 The fixtures live in a scratch directory that the sandbox can actually see. It
 defaults to the XDG cache directory (`$XDG_CACHE_HOME`, or `~/.cache`); override
@@ -71,20 +73,22 @@ matters: Fence binds exactly what each test needs — the project as `.`
 `test_launchers.py` puts `tests/stubs` first on `PATH`, so the launchers see a
 fake `bwrap`, `fence`, `opencode` and `socat` and never build a real sandbox:
 
-* `bwrap` records each invocation (argv, cwd, the XDG/npm/`OPENCODE_*`
+* `fence` records each invocation (argv, cwd, the XDG/npm/`TMPDIR`/`OPENCODE_*`
   environment) to the file named by `OCDASH_TEST_STUB_LOG`, then, for a
-  `fence -p PORT ... serve` invocation, serves HTTP on `PORT` so the launcher
-  reaches "Server ready". This is what lets the whole `ocweb.py` path run
-  without a real sandbox.
-* `fence` answers `fence config show` with a small resolved config, so
+  `-p PORT ... serve` invocation, serves HTTP on `PORT` so the launcher reaches
+  "Server ready". This is what lets the whole `ocweb.py` path run without a real
+  sandbox. It also answers `fence config show` with a small resolved config, so
   `ocdash.py`'s Show resolved rules action can be tested.
+* `bwrap` exists only to satisfy the launchers' preflight check: Fence needs
+  bubblewrap, but the launchers no longer call it themselves.
 * `opencode` is the minimal HTTP server, reused by the host-only smoke tests.
-* `socat` exists only to satisfy the launchers' preflight check; Fence is what
-  actually runs socat, and `fence` is stubbed here.
+* `socat` exists only to satisfy the launchers' preflight check; `fence` is
+  stubbed here, so it is never run.
 
 The stubs are plain Python scripts and rely on their executable bit; keep it set
 (`chmod +x tests/stubs/*`). The environment variable `OCDASH_TEST_STUB_HANG=1`
-makes a non-server stub block, which is useful when poking at things by hand.
+makes the `fence` stub block when it would otherwise exit at once, which is
+useful when poking at things by hand.
 
 ## What is covered
 
@@ -92,7 +96,7 @@ makes a non-server stub block, which is useful when poking at things by hand.
   layout and permissions, project resolution, stored ports, the managed
   per-project Fence policy (absent/local/shadowed/foreign, validation,
   extension) and the derived OpenCode permissions file, the project lock, and
-  the exact `bwrap`/`fence` command vectors and sandbox environment.
+  the exact `fence` command vectors and sandbox environment.
 * `test_ocdash.py` — root and hidden-folder checks, project ids, port
   allocation, the project store, the config loader, `App` routes (add/browse/
   mkdir/policy/verify/log), the move/rename action (path and id follow the

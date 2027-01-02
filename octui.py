@@ -108,15 +108,16 @@ def main():
         parser.error("; ".join(problems))
     if warning:
         print(f"warning: {warning}", file=sys.stderr, flush=True)
-    cmd = occommon.tui_command(settings, lock.sandbox_fd(), expose=[snapshot])
+    cmd = occommon.tui_command(settings, expose=[snapshot])
     print(f"Project: {project}", flush=True)
     print(f"Storage: {private}", flush=True)
     print(f"Starting: {' '.join(cmd)}", flush=True)
 
-    # Replace this process with the sandbox so the TUI owns the terminal:
-    # Ctrl+C, resizing and the exit status pass through untouched. Do NOT use a
-    # new session here (unlike the server launchers). The lock fd is inherited
-    # and kept open by `bwrap --sync-fd`, so the lock lasts as long as the TUI.
+    # Replace this process with Fence so the TUI owns the terminal: Ctrl+C,
+    # resizing and the exit status pass through untouched. Do NOT use a new
+    # session here (unlike the server launchers). Clearing close-on-exec keeps
+    # the lock fd open across exec, so the lock lasts as long as the TUI.
+    os.set_inheritable(lock.fd, True)
     os.chdir(project)
     try:
         os.execvpe(cmd[0], cmd, env)
